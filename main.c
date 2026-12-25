@@ -16,14 +16,16 @@
 #define INIT_TEMPLES 18
 #define MAX_CHESTS 8
 #define NMODES 4
+#define NZOOM 4
 
 #define TIME_LIMIT_MS 16000
 #define MAX_LIVES 3
 #define COST_HINT 30
 #define COST_FREEZE 20
-#define MOVE_DELAY 150
-#define HERO_SPEED 480
+#define MOVE_DELAY 140
 #define INTERACT_R 135
+#define HOP_MS 105
+#define HOP_DIST 46
 
 #define BTN_A 0
 #define BTN_B 1
@@ -34,6 +36,7 @@
 #define BTN_LEFT 6
 #define BTN_RIGHT 7
 
+static const float ZOOM_LEVEL[NZOOM] = { 0.45f, 0.70f, 1.0f, 1.40f };
 static const char *MODE_NAME[NMODES] = { "短语英译中", "短语中译英", "反义词配对", "易混短语辨析" };
 static const char *MODE_HINT[NMODES] = {
     "选出对应的中文释义", "选出对应的英文", "选出它的反义词", "选出对应的英文短语"
@@ -68,17 +71,26 @@ static TTF_Font *f_title, *f_q, *f_opt, *f_small, *f_big;
 static SDL_Texture *tex_map, *tex_temple, *tex_hero;
 static SDL_GameController *pad;
 static SDL_Joystick *joy;
-static int btn_prev[8];
 static State state = S_TITLE;
 
+static int btn_prev[8];
+static int confirm_raw = -1, raw_prev_a = 0, raw_prev_b = 0;
+static int prev_l = 0, prev_r = 0;
+
 static Temple temples[MAX_TEMPLES];
+static Uint32 lit_at[MAX_TEMPLES];
 static int n_temples = 0, done_count = 0, active_temple = -1;
 static MapChest map_chests[MAX_CHESTS];
-static int n_mapchests = 0;
 static float hx = 900.0f, hy = 768.0f;
-static int hero_step = 0;
-static Uint32 last_step = 0, last_frame = 0;
+static int hero_step = 0, hero_dir = 0;
+static Uint32 last_hop = 0;
 static int cam_x = 0, cam_y = 0;
+static float zoom = 1.0f;
+static int zoom_idx = 2;
+
+static Uint32 chest_fx_at = 0;
+static int chest_fx_x = 0, chest_fx_y = 0;
+static char chest_fx_msg[96];
 
 static int cursor = 0, score = 0, streak = 0, best = 0, right = 0, picked = -1;
 static int lives = MAX_LIVES, coins = 50, factor = 1, gain = 0, timed_out = 0, new_chest = 0;
@@ -128,8 +140,9 @@ static TTF_Font *load_font(int size) {
         "font.ttf", "/switch/englishquiz/font.ttf",
         "./font.ttf", "/switch/font.ttf"
     };
+    int px = size * 3 / 2; /* 1080p 原生光栅化，显示时缩回逻辑尺寸 */
     for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        TTF_Font *f = TTF_OpenFont(paths[i], size);
+        TTF_Font *f = TTF_OpenFont(paths[i], px);
         if (f) return f;
     }
     return NULL;
@@ -178,10 +191,7 @@ static SDL_Texture *load_png(const char *name) {
     SDL_Surface *s = SDL_CreateRGBSurfaceFrom(buf, (int)pw, (int)ph, 32, stride,
                                              0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
     SDL_Texture *t = NULL;
-    if (s) {
-        t = SDL_CreateTextureFromSurface(ren, s);
-        SDL_FreeSurface(s);
-    }
+    if (s) { t = SDL_CreateTextureFromSurface(ren, s); SDL_FreeSurface(s); }
     free(buf);
     return t;
 }
@@ -201,6 +211,73 @@ static void disc(int cx, int cy, int r, Uint8 cr, Uint8 cg, Uint8 cb) {
         fill((SDL_Rect){ cx - dx, cy + dy, dx * 2 + 1, 1 }, cr, cg, cb);
     }
 }
+static void glow_disc(int cx, int cy, int r, Uint8 cr, Uint8 cg, Uint8 cb, Uint8 a) {
+    if (r <= 0 || a == 0) return;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, cr, cg, cb, a);
+    for (int dy = -r; dy <= r; dy++) {
+        int v = r * r - dy * dy;
+        int dx = v > 0 ? (int)sqrt((double)v) : 0;
+        SDL_Rect line = { cx - dx, cy + dy, dx * 2 + 1, 1 };
+        SDL_RenderFillRect(ren, &line);
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+}
+
+/* 神庙点亮特效：持续金色光晕 + 扩散光环 + 上升光柱 + 迸发粒子 */
+static void draw_lit_fx(int x, int y, Uint32 lit_time, float z) {
+    int el = lit_time ? (int)(SDL_GetTicks() - lit_time) : 99999;
+    float t = el < 1400 ? el / 1400.0f : 1.0f;
+    int cy = y - (int)(40 * z);
+
+    glow_disc(x, cy, (int)(80 * z), 255, 190, 70, 50);
+    glow_disc(x, cy, (int)(58 * z), 255, 225, 120, 65);
+    if (t >= 1.0f) return;
+
+    float fade = 1.0f - t;
+    int rr = (int)((55 + t * 175) * z);
+    glow_disc(x, cy, rr, 255, 220, 110, (Uint8)(105 * fade));
+    glow_disc(x, cy, (int)(rr * 0.72f), 255, 245, 180, (Uint8)(95 * fade));
+
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    int bw = (int)((54 + 24 * fade) * z);
+    for (int k = 0; k < 14; k++) {
+        SDL_Rect beam = { x - bw / 2, cy - (int)(k * 18 * z) - (int)(18 * z), bw, (int)(10 * z) + 1 };
+        SDL_SetRenderDrawColor(ren, 255, 236, 160, (Uint8)(125 * fade * (1.0f - k / 14.0f)));
+        SDL_RenderFillRect(ren, &beam);
+    }
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+
+    for (int i = 0; i < 14; i++) {
+        double ang = i * (6.2831853 / 14) + (x % 17) * 0.03;
+        double dist = (36 + t * (160 + (i % 4) * 28)) * z;
+        int px = x + (int)(cos(ang) * dist);
+        int py = cy + (int)(sin(ang) * dist * 0.75) - (int)(t * t * 70 * z);
+        int pr = (int)((2 + 6 * fade + (i % 3)) * z) + 1;
+        if (i % 2) glow_disc(px, py, pr, 255, 245, 190, (Uint8)(235 * fade));
+        else glow_disc(px, py, pr, 126, 226, 255, (Uint8)(220 * fade));
+    }
+}
+
+/* 宝箱开启特效：金光扩散 + 金币粒子 + 上浮文字 */
+static void draw_chest_fx(int x, int y) {
+    int el = chest_fx_at ? (int)(SDL_GetTicks() - chest_fx_at) : 99999;
+    if (el < 0 || el > 1500) return;
+    float t = el / 1500.0f, fade = 1.0f - t;
+    int cy = y - 24 - (int)(t * 70);
+    glow_disc(x, y - 24, (int)(40 + t * 120), 255, 215, 90, (Uint8)(150 * fade));
+    glow_disc(x, y - 24, (int)(20 + t * 65), 255, 248, 190, (Uint8)(180 * fade));
+    for (int i = 0; i < 10; i++) {
+        double ang = i * (6.2831853 / 10) + 0.4;
+        double dist = (20 + t * (90 + (i % 3) * 25)) * zoom;
+        int px = x + (int)(cos(ang) * dist);
+        int py = y - 24 + (int)(sin(ang) * dist * 0.7) - (int)(t * t * 90);
+        glow_disc(px, py, (int)((3 + 3 * fade) * zoom) + 1, 255, 230, 120, (Uint8)(240 * fade));
+    }
+    SDL_Color col = { 255, 232, 130, (Uint8)(255 * fade) };
+    text_center(chest_fx_msg, f_opt, col, x, cy - 40);
+}
+
 static void heart(int cx, int cy, int s, Uint8 cr, Uint8 cg, Uint8 cb) {
     disc(cx - s / 2, cy - s / 3, s / 2 + 1, cr, cg, cb);
     disc(cx + s / 2, cy - s / 3, s / 2 + 1, cr, cg, cb);
@@ -209,17 +286,17 @@ static void heart(int cx, int cy, int s, Uint8 cr, Uint8 cg, Uint8 cb) {
         fill((SDL_Rect){ cx - w, cy + dy - s / 4, w * 2 + 1, 1 }, cr, cg, cb);
     }
 }
-static void draw_chest(int x, int y) {
-    /* 脚底在 y，宝箱立体绘制 */
-    fill((SDL_Rect){ x - 34, y - 8, 68, 10 }, 24, 32, 30);
-    fill((SDL_Rect){ x - 30, y - 40, 60, 34 }, 148, 94, 48);
-    stroke((SDL_Rect){ x - 30, y - 40, 60, 34 }, 255, 209, 102);
-    fill((SDL_Rect){ x - 30, y - 28, 60, 5 }, 255, 209, 102);
-    fill((SDL_Rect){ x - 34, y - 48, 68, 12 }, 168, 110, 56);
-    stroke((SDL_Rect){ x - 34, y - 48, 68, 12 }, 255, 209, 102);
-    fill((SDL_Rect){ x - 6, y - 32, 12, 14 }, 255, 224, 110);
-    stroke((SDL_Rect){ x - 6, y - 32, 12, 14 }, 130, 80, 30);
-    disc(x, y - 54, 5, 126, 226, 255);
+static void draw_chest(int x, int y, float z) {
+    int s = z < 0.5f ? 1 : 0;
+    fill((SDL_Rect){ x - 34 * s, y - 8 * s, 68 * s, 10 * s }, 24, 32, 30);
+    fill((SDL_Rect){ x - 30 * s, y - 40 * s, 60 * s, 34 * s }, 148, 94, 48);
+    stroke((SDL_Rect){ x - 30 * s, y - 40 * s, 60 * s, 34 * s }, 255, 209, 102);
+    fill((SDL_Rect){ x - 30 * s, y - 28 * s, 60 * s, 5 * s }, 255, 209, 102);
+    fill((SDL_Rect){ x - 34 * s, y - 48 * s, 68 * s, 12 * s }, 168, 110, 56);
+    stroke((SDL_Rect){ x - 34 * s, y - 48 * s, 68 * s, 12 * s }, 255, 209, 102);
+    fill((SDL_Rect){ x - 6 * s, y - 32 * s, 12 * s, 14 * s }, 255, 224, 110);
+    stroke((SDL_Rect){ x - 6 * s, y - 32 * s, 12 * s, 14 * s }, 130, 80, 30);
+    disc(x, y - 54 * s, 5 > s ? 5 : 3, 126, 226, 255);
 }
 
 static int draw_wrap(const char *text, TTF_Font *font, SDL_Color col, int x, int y, int maxw, int lineh) {
@@ -237,7 +314,7 @@ static int draw_wrap(const char *text, TTF_Font *font, SDL_Color col, int x, int
             tmp[take + step] = 0;
             int w = 0;
             TTF_SizeUTF8(font, tmp, &w, NULL);
-            if (w > maxw && take > 0) break;
+            if (w > maxw * 3 / 2 && take > 0) break;
             take += step;
             if (take >= 900) break;
         }
@@ -247,7 +324,7 @@ static int draw_wrap(const char *text, TTF_Font *font, SDL_Color col, int x, int
         SDL_Surface *s = TTF_RenderUTF8_Blended(font, line, col);
         if (s) {
             SDL_Texture *t = SDL_CreateTextureFromSurface(ren, s);
-            SDL_Rect dst = { x, y + n * lineh, s->w, s->h };
+            SDL_Rect dst = { x, y + n * lineh, s->w * 2 / 3, s->h * 2 / 3 };
             SDL_RenderCopy(ren, t, NULL, &dst);
             SDL_DestroyTexture(t);
             SDL_FreeSurface(s);
@@ -258,13 +335,12 @@ static int draw_wrap(const char *text, TTF_Font *font, SDL_Color col, int x, int
     }
     return n;
 }
-
 static void text_at(const char *text, TTF_Font *font, SDL_Color col, int x, int y) {
     if (!text || !*text) return;
     SDL_Surface *s = TTF_RenderUTF8_Blended(font, text, col);
     if (!s) return;
     SDL_Texture *t = SDL_CreateTextureFromSurface(ren, s);
-    SDL_Rect dst = { x, y, s->w, s->h };
+    SDL_Rect dst = { x, y, s->w * 2 / 3, s->h * 2 / 3 };
     SDL_RenderCopy(ren, t, NULL, &dst);
     SDL_DestroyTexture(t);
     SDL_FreeSurface(s);
@@ -274,7 +350,8 @@ static void text_center(const char *text, TTF_Font *font, SDL_Color col, int cx,
     SDL_Surface *s = TTF_RenderUTF8_Blended(font, text, col);
     if (!s) return;
     SDL_Texture *t = SDL_CreateTextureFromSurface(ren, s);
-    SDL_Rect dst = { cx - s->w / 2, y, s->w, s->h };
+    int dw = s->w * 2 / 3, dh = s->h * 2 / 3;
+    SDL_Rect dst = { cx - dw / 2, y, dw, dh };
     SDL_RenderCopy(ren, t, NULL, &dst);
     SDL_DestroyTexture(t);
     SDL_FreeSurface(s);
@@ -353,6 +430,7 @@ static void add_temple(int x, int y, int kind) {
     if (n_temples >= MAX_TEMPLES) return;
     Temple *t = &temples[n_temples++];
     t->x = x; t->y = y; t->kind = kind; t->done = 0; t->failed = 0;
+    lit_at[n_temples - 1] = 0;
     make_question(kind, &t->q);
 }
 static void build_world(void) {
@@ -367,7 +445,6 @@ static void build_world(void) {
             add_temple(x, y, (i + (int)(rnd() % 4)) % NMODES);
         }
     }
-    n_mapchests = 0;
     static const int cx[MAX_CHESTS] = { 470, 940, 1380, 1820, 2260, 620, 1500, 2320 };
     static const int cy[MAX_CHESTS] = { 520, 500, 540, 520, 560, 1040, 1060, 1040 };
     for (int i = 0; i < MAX_CHESTS; i++) {
@@ -389,6 +466,7 @@ static void summon_temples(int count) {
     }
 }
 
+static int nearest_target(int *dist);
 static void start_question(int ti) {
     active_temple = ti;
     cursor = 0; picked = -1; timed_out = 0; gain = 0; new_chest = 0;
@@ -402,6 +480,8 @@ static void start_adventure(void) {
     score = 0; streak = 0; best = 0; right = 0;
     lives = MAX_LIVES; coins = 50; factor = 1;
     hx = 900.0f; hy = 768.0f;
+    zoom_idx = 2; zoom = ZOOM_LEVEL[zoom_idx];
+    chest_fx_at = 0;
     build_world();
     state = S_MAP;
 }
@@ -432,7 +512,9 @@ static void choose(int i) {
         score += gain; coins += gain;
         streak++; if (streak > best) best = streak; right++;
         if (active_temple >= 0 && !temples[active_temple].done) {
-            temples[active_temple].done = 1; temples[active_temple].failed = 0; done_count++;
+            temples[active_temple].done = 1; temples[active_temple].failed = 0;
+            lit_at[active_temple] = SDL_GetTicks();
+            done_count++;
         }
         flash_red = 0; flash_until = SDL_GetTicks() + 220;
         if ((rnd() % 100) < 25 && n_temples < MAX_TEMPLES) {
@@ -490,14 +572,18 @@ static void move_cursor(int dx, int dy) {
         else if (dy) cursor = (cursor + 2) % 4;
     }
 }
-
-static int nearest_target(int *dist);
 static void handle_button(int b) {
     if (state == S_MAP) {
         if (b == BTN_A) {
             int d = 0, t = nearest_target(&d);
-            if (t >= 1000) { map_chests[t - 1000].taken = 1; coins += 40; }
-            else if (t >= 0) start_question(t);
+            if (t >= 1000) {
+                map_chests[t - 1000].taken = 1;
+                coins += 40;
+                chest_fx_at = SDL_GetTicks();
+                chest_fx_x = (int)((map_chests[t - 1000].x - cam_x) * zoom);
+                chest_fx_y = (int)((map_chests[t - 1000].y - cam_y) * zoom);
+                snprintf(chest_fx_msg, sizeof(chest_fx_msg), "+40 金币!");
+            } else if (t >= 0) start_question(t);
         } else if (b == BTN_B) state = S_TITLE;
     } else if (state == S_TITLE) {
         if (b == BTN_A) start_adventure();
@@ -542,13 +628,14 @@ static int nearest_target(int *dist) {
 }
 
 static void render_map(void) {
-    cam_x = (int)hx - W / 2;
-    cam_y = (int)hy - H / 2;
+    int vw = (int)(W / zoom), vh = (int)(H / zoom);
+    cam_x = (int)hx - vw / 2;
+    cam_y = (int)hy - vh / 2;
     if (cam_x < 0) cam_x = 0;
     if (cam_y < 0) cam_y = 0;
-    if (cam_x > MAP_W - W) cam_x = MAP_W - W;
-    if (cam_y > MAP_H - H) cam_y = MAP_H - H;
-    SDL_Rect src = { cam_x, cam_y, W, H };
+    if (cam_x > MAP_W - vw) cam_x = MAP_W - vw;
+    if (cam_y > MAP_H - vh) cam_y = MAP_H - vh;
+    SDL_Rect src = { cam_x, cam_y, vw, vh };
     SDL_Rect dst = { 0, 0, W, H };
     if (tex_map) SDL_RenderCopy(ren, tex_map, &src, &dst);
     else fill(dst, 58, 112, 68);
@@ -558,62 +645,74 @@ static void render_map(void) {
     int d = 0, target = nearest_target(&d);
 
     for (int i = 0; i < n_temples; i++) {
-        int x = temples[i].x - cam_x, y = temples[i].y - cam_y;
-        if (x < -160 || x > W + 160 || y < -160 || y > H + 160) continue;
+        int x = (int)((temples[i].x - cam_x) * zoom);
+        int y = (int)((temples[i].y - cam_y) * zoom);
+        if (x < -200 || x > W + 200 || y < -200 || y > H + 200) continue;
         int done = temples[i].done;
-        int size = (i == target) ? 164 : 150;
-        if (i == target) {
-            disc(x, y - 24, 82, 255, 225, 120);
-            disc(x, y - 24, 72, 126, 226, 255);
-        } else if (done) {
-            disc(x, y - 24, 66, 255, 215, 100);
+        int size = (int)((i == target) ? 164 * zoom : 150 * zoom);
+        if (size < 42) size = 42;
+        if (i == target && !done) {
+            glow_disc(x, y - (int)(24 * zoom), (int)(84 * zoom), 255, 225, 120, 105);
+            glow_disc(x, y - (int)(24 * zoom), (int)(70 * zoom), 126, 226, 255, 130);
         }
-        fill((SDL_Rect){ x - 56, y - 10, 112, 14 }, 30, 40, 40);
+        fill((SDL_Rect){ x - (int)(56 * zoom), y - (int)(10 * zoom), (int)(112 * zoom), (int)(14 * zoom) }, 30, 40, 40);
         if (tex_temple) {
-            SDL_Rect tr = { x - size / 2, y - size + 14, size, size };
+            SDL_Rect tr = { x - size / 2, y - size + (int)(14 * zoom), size, size };
             SDL_RenderCopy(ren, tex_temple, NULL, &tr);
         }
+        if (done) draw_lit_fx(x, y, lit_at[i], zoom);
         if (done) {
-            fill((SDL_Rect){ x - 54, y - 22, 108, 28 }, 30, 60, 42);
-            stroke((SDL_Rect){ x - 54, y - 22, 108, 28 }, 255, 209, 102);
-            text_center("已点亮", f_small, gold, x, y - 20);
+            fill((SDL_Rect){ x - 54, y + (int)(6 * zoom), 108, 26 }, 30, 60, 42);
+            stroke((SDL_Rect){ x - 54, y + (int)(6 * zoom), 108, 26 }, 255, 209, 102);
+            text_center("已点亮", f_small, gold, x, y + (int)(8 * zoom));
         } else {
             char label[64];
             snprintf(label, sizeof(label), "%s", MODE_NAME[temples[i].kind]);
-            fill((SDL_Rect){ x - 72, y + 6, 144, 28 }, 18, 28, 48);
-            stroke((SDL_Rect){ x - 72, y + 6, 144, 28 }, 126, 226, 255);
-            text_center(label, f_small, white, x, y + 8);
+            int ly = y + (int)(14 * zoom);
+            fill((SDL_Rect){ x - 72, ly, 144, 26 }, 18, 28, 48);
+            stroke((SDL_Rect){ x - 72, ly, 144, 26 }, 126, 226, 255);
+            text_center(label, f_small, white, x, ly + 2);
         }
     }
     for (int i = 0; i < MAX_CHESTS; i++) {
         if (map_chests[i].taken) continue;
-        int x = map_chests[i].x - cam_x, y = map_chests[i].y - cam_y;
+        int x = (int)((map_chests[i].x - cam_x) * zoom);
+        int y = (int)((map_chests[i].y - cam_y) * zoom);
         if (x < -80 || x > W + 80 || y < -80 || y > H + 80) continue;
-        if (1000 + i == target) disc(x, y - 20, 52, 255, 225, 120);
-        draw_chest(x, y);
+        if (1000 + i == target) glow_disc(x, y - (int)(20 * zoom), (int)(52 * zoom), 255, 225, 120, 130);
+        draw_chest(x, y, zoom);
     }
+    draw_chest_fx(chest_fx_x, chest_fx_y);
 
-    /* 勇者脚底对齐逻辑坐标 (hx, hy) */
-    int hx_s = (int)hx - cam_x, hy_s = (int)hy - cam_y;
-    int bob = (SDL_GetTicks() - last_step < 140) ? 3 : 0;
+    /* 勇者脚底对齐逻辑坐标，节拍式迈步 + 朝向 */
+    int hx_s = (int)((hx - cam_x) * zoom), hy_s = (int)((hy - cam_y) * zoom);
+    int uw = (int)(96 * zoom), uh = (int)(114 * zoom);
+    if (uw < 40) uw = 40;
+    if (uh < 48) uh = 48;
+    int step_bob = hero_step ? (int)(4 * zoom) : 0;
+    glow_disc(hx_s, hy_s - 2, (int)(26 * zoom), 18, 28, 40, 95);
+    if (SDL_GetTicks() - last_hop < 170) {
+        glow_disc(hx_s, hy_s, (int)(10 * zoom), 205, 195, 160, 90);
+    }
     if (tex_hero) {
-        SDL_Rect hr = { hx_s - 48, hy_s - 114 - bob, 96, 114 };
-        SDL_RenderCopy(ren, tex_hero, NULL, &hr);
+        SDL_Rect hr = { hx_s - uw / 2 + (hero_step ? 2 : -2), hy_s - uh - step_bob, uw, uh };
+        SDL_RendererFlip flip = (hero_dir == 2) ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE;
+        SDL_RenderCopyEx(ren, tex_hero, NULL, &hr, 0, NULL, flip);
     } else {
-        fill((SDL_Rect){ hx_s - 20, hy_s - 60, 40, 60 }, 62, 186, 108);
+        fill((SDL_Rect){ hx_s - uw / 4, hy_s - uh / 2, uw / 2, uh / 2 }, 62, 186, 108);
     }
 
     fill((SDL_Rect){ 0, 0, W, 76 }, 16, 22, 40);
     text_at("勇者大冒险", f_opt, cyan, 30, 18);
-    char buf[160];
-    snprintf(buf, sizeof(buf), "神庙 %d / %d     得分 %d     金币 %d     连击 %d",
-             done_count, INIT_TEMPLES, score, coins, streak);
+    char buf[200];
+    snprintf(buf, sizeof(buf), "神庙 %d/%d  得分 %d  金币 %d  连击 %d  缩放 %d%%",
+             done_count, INIT_TEMPLES, score, coins, streak, (int)(zoom * 100));
     text_at(buf, f_small, white, 240, 26);
     for (int i = 0; i < MAX_LIVES; i++) {
         heart(1030 + i * 40, 36, 16, i < lives ? 251 : 60, i < lives ? 113 : 72, i < lives ? 133 : 98);
     }
     fill((SDL_Rect){ 0, H - 44, W, 44 }, 16, 22, 40);
-    text_at("摇杆行走 · 靠近发光神庙按 A 挑战", f_small, dim, 30, H - 34);
+    text_at("摇杆行走 · L/R 缩放 · 靠近发光神庙按 A 挑战", f_small, dim, 30, H - 34);
 
     if (target >= 0) {
         const char *msg = (target >= 1000) ? "按 A 开启宝箱" : "按 A 进入神庙挑战";
@@ -640,8 +739,9 @@ static void render_quiz(void) {
              score, coins, streak, done_count, INIT_TEMPLES);
     text_at(buf, f_small, gold, 40, 62);
 
+    /* 题干区避开右侧人物，不叠加任何神庙小图标 */
     int qy = 150;
-    int used = draw_wrap(q->q, f_q, white, 60, qy, W - 240, 52);
+    int used = draw_wrap(q->q, f_q, white, 60, qy, W - 380, 52);
     text_at(MODE_HINT[temples[active_temple].kind], f_small, dim, 60, qy + (used > 1 ? used * 52 : 52) + 6);
     if (q->double_score) text_at("双倍奖励题!", f_small, gold, 1080, 150);
     if (factor > 1) {
@@ -654,9 +754,12 @@ static void render_quiz(void) {
         SDL_Rect hr = { 1120, 190, 110, 130 };
         SDL_RenderCopy(ren, tex_hero, NULL, &hr);
     }
-    if (tex_temple) {
-        SDL_Rect tr = { 30, 120, 90, 90 };
-        SDL_RenderCopy(ren, tex_temple, NULL, &tr);
+    if ((state == S_FEEDBACK || state == S_CHEST) && picked == q->correct && active_temple >= 0) {
+        int el = (int)(SDL_GetTicks() - lit_at[active_temple]);
+        if (el >= 0 && el < 1200) {
+            float fade = 1.0f - el / 1200.0f;
+            glow_disc(1175, 255, (int)(45 + (1 - fade) * 105), 255, 225, 120, (Uint8)(130 * fade));
+        }
     }
 
     int bx[2] = { 60, 660 }, by[2] = { 330, 465 };
@@ -684,7 +787,9 @@ static void render_quiz(void) {
     fill((SDL_Rect){ 60, 596, (W - 120) * left / TIME_LIMIT_MS, 10 }, tr, tg, tb);
 
     if (state == S_CHEST) {
-        draw_chest(280, 670);
+        int bounce = (int)(fabs(sin(SDL_GetTicks() / 130.0)) * 12);
+        draw_chest(280, 670 - bounce, 1.0f);
+        glow_disc(280, 620, 70 + bounce, 255, 220, 110, 120);
         const char *msg = (chest_reward == 1) ? "宝箱！地图上新增 3 座神庙" :
                           (chest_reward == 2) ? (lives < MAX_LIVES ? "宝箱！生命 +1" : "宝箱！金币 +50") :
                                                 "宝箱！金币 +60，下题双倍分";
@@ -696,7 +801,10 @@ static void render_quiz(void) {
         else if (timed_out) snprintf(msg, sizeof(msg), "时间到！正确答案：%s", q->ans);
         else snprintf(msg, sizeof(msg), "答错，正确答案：%s", q->ans);
         text_at(msg, f_opt, (picked == q->correct) ? green : red, 60, 630);
-        if (new_chest) text_at("宝箱已开启!", f_small, gold, 760, 634);
+        if (new_chest) {
+            glow_disc(720, 645, 46, 255, 220, 110, 150);
+            text_at("宝箱已开启!", f_small, gold, 760, 634);
+        }
         if (q->eg[0]) draw_wrap(q->eg, f_small, dim, 60, 668, W - 220, 24);
         text_at("A 返回地图", f_small, dim, 1060, 668);
     } else {
@@ -723,18 +831,12 @@ static void render(void) {
     SDL_Color dim = { 150, 168, 204, 255 }, gold = { 255, 209, 102, 255 };
     SDL_Color red = { 251, 113, 133, 255 };
     if (state == S_TITLE) {
-        if (tex_hero) {
-            SDL_Rect hr = { 80, 140, 220, 260 };
-            SDL_RenderCopy(ren, tex_hero, NULL, &hr);
-        }
-        if (tex_temple) {
-            SDL_Rect tr = { 980, 160, 220, 220 };
-            SDL_RenderCopy(ren, tex_temple, NULL, &tr);
-        }
+        if (tex_hero) { SDL_Rect hr = { 80, 140, 220, 260 }; SDL_RenderCopy(ren, tex_hero, NULL, &hr); }
+        if (tex_temple) { SDL_Rect tr = { 980, 160, 220, 220 }; SDL_RenderCopy(ren, tex_temple, NULL, &tr); }
         text_at("英语闯关 · 勇者大冒险", f_title, cyan, 330, 150);
         text_at("在广袤的地图上自由行走，点亮每一座英语神庙", f_q, white, 330, 230);
         text_at("摇杆移动 · 靠近神庙按 A 挑战 · 只按 A 选定答案", f_opt, gold, 330, 320);
-        text_at("答对点亮神庙、攒连击、开宝箱；宝箱会召唤更多神庙", f_small, dim, 330, 390);
+        text_at("L / R 缩放地图 · 答对点亮神庙、开宝箱；宝箱会召唤更多神庙", f_small, dim, 330, 390);
         if (best_score > 0) {
             char buf[128];
             snprintf(buf, sizeof(buf), "历史最高 %d 分    最多点亮 %d 座神庙", best_score, best_temples);
@@ -792,8 +894,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1;
     }
     if (TTF_Init() < 0) { fprintf(stderr, "TTF_Init: %s\n", TTF_GetError()); return 1; }
-    win = SDL_CreateWindow("English Quiz", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, W, H, 0);
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    win = SDL_CreateWindow("English Quiz", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1920, 1080, 0);
     ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    SDL_RenderSetLogicalSize(ren, W, H);
     f_title = load_font(40);
     f_q = load_font(38);
     f_opt = load_font(30);
@@ -808,8 +912,7 @@ int main(int argc, char **argv) {
     try_open_pad();
     memset(btn_prev, 0, sizeof(btn_prev));
     build_world();
-    last_frame = SDL_GetTicks();
-    Uint32 boot_at = SDL_GetTicks();
+    Uint32 last_frame = SDL_GetTicks(), boot_at = SDL_GetTicks();
     int dpad[4] = { 0, 0, 0, 0 };
     SDL_Event ev;
     int running = 1;
@@ -836,39 +939,61 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* 每帧直接读按键状态，避免 Switch 上按键事件丢失 */
+        /* 每帧读取按键状态，避免 Switch 上按键事件丢失 */
         try_open_pad();
         SDL_GameControllerUpdate();
         if (joy) SDL_JoystickUpdate();
         {
             int cur[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            int raw_a = 0, raw_b = 0;
+            int zin = 0, zout = 0;
             if (pad) {
-                cur[BTN_A] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) != 0;
-                cur[BTN_B] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B) != 0;
+                raw_a = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) != 0;
+                raw_b = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B) != 0;
                 cur[BTN_X] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X) != 0;
                 cur[BTN_Y] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y) != 0;
                 cur[BTN_UP] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
                 cur[BTN_DOWN] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
                 cur[BTN_LEFT] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
                 cur[BTN_RIGHT] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+                zin = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0
+                   || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK) != 0;
+                zout = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0
+                    || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSTICK) != 0;
             } else if (joy) {
-                cur[BTN_A] = SDL_JoystickGetButton(joy, 0) != 0;
-                cur[BTN_B] = SDL_JoystickGetButton(joy, 1) != 0;
+                raw_a = SDL_JoystickGetButton(joy, 0) != 0;
+                raw_b = SDL_JoystickGetButton(joy, 1) != 0;
                 cur[BTN_X] = SDL_JoystickGetButton(joy, 2) != 0;
                 cur[BTN_Y] = SDL_JoystickGetButton(joy, 3) != 0;
             }
+            /* Switch 的 A/B 在 SDL 映射里常与 Xbox 相反，标题页按确认键自动校准 */
+            if (confirm_raw < 0 && state == S_TITLE) {
+                if (raw_a && !raw_prev_a) confirm_raw = 0;
+                else if (raw_b && !raw_prev_b) confirm_raw = 1;
+            }
+            if (confirm_raw == 0) { cur[BTN_A] = raw_a; cur[BTN_B] = raw_b; }
+            else if (confirm_raw == 1) { cur[BTN_A] = raw_b; cur[BTN_B] = raw_a; }
+            else { cur[BTN_A] = raw_a || raw_b; cur[BTN_B] = 0; }
             const Uint8 *ks = SDL_GetKeyboardState(NULL);
             if (ks) {
                 cur[BTN_A] |= ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_Z];
                 cur[BTN_B] |= ks[SDL_SCANCODE_ESCAPE] || ks[SDL_SCANCODE_X];
+                zin |= ks[SDL_SCANCODE_EQUALS];
+                zout |= ks[SDL_SCANCODE_MINUS];
             }
             dpad[0] = cur[BTN_UP]; dpad[1] = cur[BTN_DOWN];
             dpad[2] = cur[BTN_LEFT]; dpad[3] = cur[BTN_RIGHT];
             int ready = (SDL_GetTicks() - boot_at) >= 350;
+            if (ready && state == S_MAP) {
+                if (zin && !prev_r) { if (zoom_idx < NZOOM - 1) zoom_idx++; zoom = ZOOM_LEVEL[zoom_idx]; }
+                if (zout && !prev_l) { if (zoom_idx > 0) zoom_idx--; zoom = ZOOM_LEVEL[zoom_idx]; }
+            }
+            prev_r = zin; prev_l = zout;
             for (int i = 0; i < 8; i++) {
                 if (ready && cur[i] && !btn_prev[i]) handle_button(i);
                 btn_prev[i] = cur[i];
             }
+            raw_prev_a = raw_a; raw_prev_b = raw_b;
         }
 
         if (state == S_MAP) {
@@ -884,15 +1009,24 @@ int main(int argc, char **argv) {
             if (dpad[1]) ay = 1.0f;
             if (dpad[0]) ay = -1.0f;
             if (ax != 0 || ay != 0) {
-                float len = sqrtf(ax * ax + ay * ay);
-                if (len > 1.0f) { ax /= len; ay /= len; }
-                hx += ax * HERO_SPEED * dt;
-                hy += ay * HERO_SPEED * dt;
+                if (fabsf(ax) > fabsf(ay)) hero_dir = ax > 0 ? 3 : 2;
+                else hero_dir = ay > 0 ? 0 : 1;
+                /* 节拍式迈步，脚步落地有节奏，不再平滑滑行 */
+                if (now - last_hop >= HOP_MS) {
+                    last_hop = now;
+                    float len = sqrtf(ax * ax + ay * ay);
+                    if (len > 1.0f) { ax /= len; ay /= len; }
+                    float step = HOP_DIST / zoom;
+                    hx += ax * step;
+                    hy += ay * step;
+                    hero_step ^= 1;
+                }
                 if (hx < 60) hx = 60;
                 if (hx > MAP_W - 60) hx = MAP_W - 60;
                 if (hy < 90) hy = 90;
                 if (hy > MAP_H - 60) hy = MAP_H - 60;
-                if (now - last_step > 130) { last_step = now; hero_step ^= 1; }
+            } else {
+                hero_step = 0;
             }
         } else if (state == S_QUESTION) {
             if (pad && !dpad[0] && !dpad[1] && !dpad[2] && !dpad[3]) {
