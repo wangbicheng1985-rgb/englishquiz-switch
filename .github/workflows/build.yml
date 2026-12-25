@@ -13,11 +13,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Probe 3D libs
-        run: |
-          ls -la /opt/devkitpro/portlibs/switch/lib/*EGL* /opt/devkitpro/portlibs/switch/lib/*GLES* /opt/devkitpro/portlibs/switch/lib/*freetype* 2>&1 || true
-          ls /opt/devkitpro/portlibs/switch/include/EGL /opt/devkitpro/portlibs/switch/include/GLES2 2>&1 || true
-
       - name: Build English Quiz .nro
         run: |
           export DEVKITPRO=/opt/devkitpro
