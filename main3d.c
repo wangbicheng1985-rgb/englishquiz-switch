@@ -66,6 +66,7 @@ static FT_Library ft;
 static FT_Face face;
 static unsigned char *ui_buf;
 static PadState pad;
+static EGLint fbw = UIW, fbh = UIH;
 
 /* ---------- Game state ---------- */
 static State state = S_TITLE;
@@ -759,7 +760,7 @@ static void render_scene(u32 t) {
     cam_x += (ex - cam_x) * 0.22f;
     cam_y += (ey - cam_y) * 0.22f;
     cam_z += (ez - cam_z) * 0.22f;
-    Mat proj = m_persp(0.87f, (float)UIW / (float)UIH, 0.5f, 380.0f);
+    Mat proj = m_persp(0.87f, (float)fbw / (float)fbh, 0.5f, 380.0f);
     Mat view = m_look(cam_x, cam_y, cam_z, tx, ty, tz);
     VP = m_mul(proj, view);
 
@@ -993,7 +994,9 @@ static int init_gl(void) {
     if (surf == EGL_NO_SURFACE || ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, surf, surf, ctx)) {
         fprintf(stderr, "EGL context failed 0x%x\n", eglGetError()); return 0;
     }
-    glViewport(0, 0, UIW, UIH);
+    if (!eglQuerySurface(dpy, surf, EGL_WIDTH, &fbw) || fbw <= 0) fbw = UIW;
+    if (!eglQuerySurface(dpy, surf, EGL_HEIGHT, &fbh) || fbh <= 0) fbh = UIH;
+    glViewport(0, 0, fbw, fbh);
     prog3 = link_prog(VS3, FS3);
     prog2 = link_prog(VS2, FS2);
     a3_pos = glGetAttribLocation(prog3, "a_pos");
