@@ -252,7 +252,8 @@ static void ui_char(int ch, int x, int y, int r, int g, int b) {
     if (FT_Load_Char(face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) return;
     FT_GlyphSlot sl = face->glyph;
     FT_Bitmap *bm = &sl->bitmap;
-    int bx = x + sl->bitmap_left, by = y - sl->bitmap_top;
+    int asc = (int)(face->size->metrics.ascender / 64);
+    int bx = x + sl->bitmap_left, by = y + asc - sl->bitmap_top;
     for (unsigned row = 0; row < bm->rows; row++) {
         int py = by + (int)row;
         if (py < 0 || py >= UIH) continue;
@@ -702,42 +703,44 @@ static int nearest_target(float *dist) {
     *dist = sqrtf(bd);
     return best;
 }
+/* bmap: 0=A 1=B 2=X 3=Y 4=Up 5=Down 6=Left 7=Right */
 static void handle_button(int b) {
     if (state == S_TITLE) {
-        if (b == 0 || b == 1 || b == 2 || b == 3) menu_sel ^= 1;
-        else if (b == 4) { if (menu_sel == 0) start_adventure(); else start_study(); }
+        if (b == 6 || b == 4) menu_sel = 0;
+        else if (b == 7 || b == 5) menu_sel = 1;
+        else if (b == 0) { if (menu_sel == 0) start_adventure(); else start_study(); }
     } else if (state == S_MAP) {
-        if (b == 4) {
+        if (b == 0) {
             float d = 0; int t = nearest_target(&d);
             if (t >= 1000) take_chest();
             else if (t >= 0) start_question(t);
-        } else if (b == 5) state = S_TITLE;
+        } else if (b == 1) state = S_TITLE;
     } else if (state == S_QUESTION) {
-        if (b == 0) cursor = (cursor + 2) % 4;
-        else if (b == 1) cursor = (cursor + 2) % 4;
-        else if (b == 2) cursor ^= 1;
-        else if (b == 3) cursor ^= 1;
-        else if (b == 4) choose(cursor);
-        else if (b == 6) use_hint();
-        else if (b == 7) use_freeze();
-        else if (b == 5) state = S_MAP;
+        if (b == 4) cursor = cursor % 2;
+        else if (b == 5) cursor = 2 + (cursor % 2);
+        else if (b == 6) cursor = (cursor / 2) * 2;
+        else if (b == 7) cursor = (cursor / 2) * 2 + 1;
+        else if (b == 0) choose(cursor);
+        else if (b == 2) use_hint();
+        else if (b == 3) use_freeze();
+        else if (b == 1) state = S_MAP;
     } else if (state == S_CHEST) {
-        if (b == 4) state = S_MAP;
+        if (b == 0) state = S_MAP;
     } else if (state == S_FEEDBACK) {
-        if (b == 4) advance();
-        else if (b == 5) state = S_MAP;
+        if (b == 0) advance();
+        else if (b == 1) state = S_MAP;
     } else if (state == S_RESULT || state == S_GAMEOVER) {
-        if (b == 4) { if (state == S_GAMEOVER) lives = MAX_LIVES; state = S_MAP; }
-        else if (b == 5) state = S_TITLE;
+        if (b == 0) { if (state == S_GAMEOVER) lives = MAX_LIVES; state = S_MAP; }
+        else if (b == 1) state = S_TITLE;
     } else if (state == S_STUDY) {
         int n = study_count();
-        if (b == 0) { study_idx = (study_idx + n - 1) % n; study_show = 0; }
-        else if (b == 1) { study_idx = (study_idx + 1) % n; study_show = 0; }
-        else if (b == 2) { study_cat = (study_cat + NMODES - 1) % NMODES; study_idx = 0; study_show = 0; }
-        else if (b == 3) { study_cat = (study_cat + 1) % NMODES; study_idx = 0; study_show = 0; }
-        else if (b == 4) study_show = !study_show;
-        else if (b == 7) start_adventure();
-        else if (b == 5) state = S_TITLE;
+        if (b == 4) { study_idx = (study_idx + n - 1) % n; study_show = 0; }
+        else if (b == 5) { study_idx = (study_idx + 1) % n; study_show = 0; }
+        else if (b == 6) { study_cat = (study_cat + NMODES - 1) % NMODES; study_idx = 0; study_show = 0; }
+        else if (b == 7) { study_cat = (study_cat + 1) % NMODES; study_idx = 0; study_show = 0; }
+        else if (b == 0) study_show = !study_show;
+        else if (b == 3) start_adventure();
+        else if (b == 1) state = S_TITLE;
     }
 }
 
@@ -850,12 +853,12 @@ static void draw_title(void) {
             menu_sel == 0 ? 116 : 72, 240);
     ui_border(500, 490, 420, 110, menu_sel == 0 ? 126 : 58, menu_sel == 0 ? 226 : 77,
               menu_sel == 0 ? 255 : 122, 4);
-    ui_center("冒险学习", 710, 516, 46, menu_sel == 0 ? 126 : 235, menu_sel == 0 ? 226 : 242, 255);
+    ui_center("冒险学习", 710, 526, 46, menu_sel == 0 ? 126 : 235, menu_sel == 0 ? 226 : 242, 255);
     ui_rect(1000, 490, 420, 110, menu_sel == 1 ? 42 : 28, menu_sel == 1 ? 62 : 40,
             menu_sel == 1 ? 116 : 72, 240);
     ui_border(1000, 490, 420, 110, menu_sel == 1 ? 126 : 58, menu_sel == 1 ? 226 : 77,
               menu_sel == 1 ? 255 : 122, 4);
-    ui_center("整体学习", 1210, 516, 46, menu_sel == 1 ? 126 : 235, menu_sel == 1 ? 226 : 242, 255);
+    ui_center("整体学习", 1210, 526, 46, menu_sel == 1 ? 126 : 235, menu_sel == 1 ? 226 : 242, 255);
     ui_center("摇杆 / 十字键左右选择 · A 进入", UIW / 2, 660, 30, 170, 188, 220);
     if (best_temples > 0) {
         char b[128]; snprintf(b, sizeof(b), "历史最高 %d 分 · 最多点亮 %d 座神庙", best_score[0], best_temples);
