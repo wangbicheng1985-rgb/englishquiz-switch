@@ -670,7 +670,8 @@ static void use_freeze(void) {
     if (state != S_QUESTION || coins < 20) return;
     coins -= 20; bonus_ms += 10000;
 }
-static void take_chest(void) {
+static void take_chest(int idx) {
+    if (idx >= 0 && idx < MAX_CHESTS) chests[idx].taken = 1;
     coins += 50;
     if (rnd_int(2)) {
         float a = frnd() * 6.283f;
@@ -680,10 +681,6 @@ static void take_chest(void) {
         else chest_reward = 1;
     } else if (lives < MAX_LIVES) { lives++; chest_reward = 2; }
     else chest_reward = 1;
-    for (int i = 0; i < MAX_CHESTS; i++) {
-        float dx = chests[i].x - hx, dz = chests[i].z - hz;
-        if (!chests[i].taken && dx*dx + dz*dz < 64.0f) { chests[i].taken = 1; break; }
-    }
     fx_at = now_ms();
     state = S_CHEST;
 }
@@ -713,7 +710,7 @@ static void handle_button(int b) {
     } else if (state == S_MAP) {
         if (b == 0) {
             float d = 0; int t = nearest_target(&d);
-            if (t >= 1000) take_chest();
+            if (t >= 1000) take_chest(t - 1000);
             else if (t >= 0) start_question(t);
         } else if (b == 1) state = S_TITLE;
     } else if (state == S_QUESTION) {
