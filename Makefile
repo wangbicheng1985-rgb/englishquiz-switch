@@ -64,7 +64,7 @@ clean:
 else
 
 .PHONY: all
-CFILES	:=	main3d.c questions.c
+CFILES	:=	main2d.c questions.c
 OFILES	:=	$(CFILES:.c=.o)
 DEPENDS	:=	$(OFILES:.o=.d)
 all	:	$(OUTPUT).nro
