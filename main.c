@@ -62,7 +62,7 @@ typedef struct {
 typedef struct { int x, y, taken; } MapChest;
 
 typedef enum {
-    S_TITLE, S_MAP, S_QUESTION, S_FEEDBACK, S_CHEST, S_RESULT, S_GAMEOVER
+    S_TITLE, S_MAP, S_QUESTION, S_FEEDBACK, S_CHEST, S_RESULT, S_GAMEOVER, S_STUDY
 } State;
 
 static SDL_Window *win;
@@ -72,6 +72,8 @@ static SDL_Texture *tex_map, *tex_temple, *tex_hero;
 static SDL_GameController *pad;
 static SDL_Joystick *joy;
 static State state = S_TITLE;
+static int menu_sel = 0, study_cat = 0, study_idx = 0, study_show = 0;
+static Uint32 last_study_move = 0;
 
 static int btn_prev[8];
 static int confirm_raw = -1, raw_prev_a = 0, raw_prev_b = 0;
@@ -258,6 +260,8 @@ static void draw_lit_fx(int x, int y, Uint32 lit_time, float z) {
         else glow_disc(px, py, pr, 126, 226, 255, (Uint8)(220 * fade));
     }
 }
+
+static void text_center(const char *text, TTF_Font *font, SDL_Color col, int cx, int y);
 
 /* 宝箱开启特效：金光扩散 + 金币粒子 + 上浮文字 */
 static void draw_chest_fx(int x, int y) {
@@ -485,6 +489,15 @@ static void start_adventure(void) {
     build_world();
     state = S_MAP;
 }
+static int study_count(void) {
+    if (study_cat == 0 || study_cat == 1) return N_PHRASES;
+    if (study_cat == 2) return N_ANTONYMS;
+    return N_CONTRASTS;
+}
+static void start_study(void) {
+    study_idx = 0; study_show = 0;
+    state = S_STUDY;
+}
 static int time_left_ms(void) {
     int used = (int)(SDL_GetTicks() - q_start);
     int left = TIME_LIMIT_MS - used + bonus_ms;
@@ -586,7 +599,17 @@ static void handle_button(int b) {
             } else if (t >= 0) start_question(t);
         } else if (b == BTN_B) state = S_TITLE;
     } else if (state == S_TITLE) {
-        if (b == BTN_A) start_adventure();
+        if (b == BTN_UP || b == BTN_DOWN) menu_sel ^= 1;
+        else if (b == BTN_A) { if (menu_sel == 0) start_adventure(); else start_study(); }
+    } else if (state == S_STUDY) {
+        int n = study_count();
+        if (b == BTN_UP) { study_idx = (study_idx + n - 1) % n; study_show = 0; }
+        else if (b == BTN_DOWN) { study_idx = (study_idx + 1) % n; study_show = 0; }
+        else if (b == BTN_LEFT) { study_cat = (study_cat + NMODES - 1) % NMODES; study_idx = 0; study_show = 0; }
+        else if (b == BTN_RIGHT) { study_cat = (study_cat + 1) % NMODES; study_idx = 0; study_show = 0; }
+        else if (b == BTN_A) study_show = !study_show;
+        else if (b == BTN_Y) start_adventure();
+        else if (b == BTN_B) state = S_TITLE;
     } else if (state == S_QUESTION) {
         if (b == BTN_UP) move_cursor(0, -1);
         else if (b == BTN_DOWN) move_cursor(0, 1);
@@ -818,7 +841,60 @@ static void render_quiz(void) {
     }
 }
 
+static void render_study(void) {
+    SDL_Color cyan = { 126, 226, 255, 255 }, white = { 235, 242, 255, 255 };
+    SDL_Color dim = { 170, 188, 220, 255 }, gold = { 255, 209, 102, 255 };
+    SDL_Color green = { 74, 222, 128, 255 };
+    int n = study_count();
+    char buf[200];
+
+    fill((SDL_Rect){ 0, 0, W, 100 }, 16, 22, 40);
+    text_at("整体学习", f_opt, cyan, 40, 20);
+    for (int i = 0; i < NMODES; i++) {
+        int x = 230 + i * 250;
+        SDL_Rect box = { x, 18, 235, 62 };
+        int sel = (i == study_cat);
+        fill(box, sel ? 42 : 29, sel ? 59 : 40, sel ? 104 : 70);
+        stroke(box, sel ? 126 : 58, sel ? 226 : 77, sel ? 255 : 122);
+        text_center(MODE_NAME[i], f_small, sel ? cyan : white, x + 117, 36);
+    }
+
+    const char *q = NULL, *a = NULL, *eg = NULL;
+    if (study_cat == 0 || study_cat == 1) {
+        q = (study_cat == 0) ? PHRASES[study_idx].q : PHRASES[study_idx].a;
+        a = (study_cat == 0) ? PHRASES[study_idx].a : PHRASES[study_idx].q;
+    } else if (study_cat == 2) {
+        q = ANTONYMS[study_idx].q; a = ANTONYMS[study_idx].a;
+    } else {
+        q = CONTRASTS[study_idx].zh; a = CONTRASTS[study_idx].en; eg = CONTRASTS[study_idx].eg;
+    }
+
+    snprintf(buf, sizeof(buf), "第 %d / %d 条", study_idx + 1, n);
+    text_at(buf, f_small, gold, 40, 120);
+    if (tex_hero) { SDL_Rect hr = { 1080, 120, 140, 170 }; SDL_RenderCopy(ren, tex_hero, NULL, &hr); }
+
+    fill((SDL_Rect){ 40, 170, W - 80, 190 }, 26, 36, 64);
+    stroke((SDL_Rect){ 40, 170, W - 80, 190 }, 58, 77, 122);
+    draw_wrap(q, f_q, white, 70, 200, W - 340, 56);
+
+    fill((SDL_Rect){ 40, 385, W - 80, 140 }, 24, 52, 44);
+    stroke((SDL_Rect){ 40, 385, W - 80, 140 }, 74, 222, 128);
+    if (study_show) draw_wrap(a, f_opt, green, 70, 415, W - 340, 42);
+    else text_center("按 A 显示答案", f_opt, dim, 640, 430);
+
+    if (study_show && eg && eg[0]) {
+        char ebuf[600];
+        snprintf(ebuf, sizeof(ebuf), "例句: %s", eg);
+        draw_wrap(ebuf, f_small, dim, 70, 545, W - 140, 30);
+    }
+
+    fill((SDL_Rect){ 0, H - 54, W, 54 }, 16, 22, 40);
+    text_at("上下翻条 · 左右切换分类 · A 显示/隐藏答案 · Y 切到冒险学习 · B 返回标题",
+            f_small, dim, 40, H - 40);
+}
+
 static void render(void) {
+    if (state == S_STUDY) { render_study(); SDL_RenderPresent(ren); return; }
     if (state == S_MAP) { render_map(); SDL_RenderPresent(ren); return; }
     if (state == S_QUESTION || state == S_FEEDBACK || state == S_CHEST) {
         SDL_SetRenderDrawColor(ren, 13, 18, 32, 255);
@@ -842,11 +918,17 @@ static void render(void) {
             snprintf(buf, sizeof(buf), "历史最高 %d 分    最多点亮 %d 座神庙", best_score, best_temples);
             text_at(buf, f_small, dim, 330, 450);
         }
-        fill((SDL_Rect){ 330, 520, 260, 72 }, 42, 59, 104);
-        stroke((SDL_Rect){ 330, 520, 260, 72 }, 126, 226, 255);
-        text_center("A 开始冒险", f_opt, white, 460, 540);
+        SDL_Rect b1 = { 330, 500, 280, 76 }, b2 = { 660, 500, 280, 76 };
+        int s1 = (menu_sel == 0), s2 = (menu_sel == 1);
+        fill(b1, s1 ? 42 : 29, s1 ? 59 : 40, s1 ? 104 : 70);
+        stroke(b1, s1 ? 126 : 58, s1 ? 226 : 77, s1 ? 255 : 122);
+        fill(b2, s2 ? 42 : 29, s2 ? 59 : 40, s2 ? 104 : 70);
+        stroke(b2, s2 ? 126 : 58, s2 ? 226 : 77, s2 ? 255 : 122);
+        text_center("冒险学习", f_opt, white, 470, 520);
+        text_center("整体学习", f_opt, white, 800, 520);
+        text_at("上下选择 · A 进入（首次按 A 自动校准手柄按键）", f_small, dim, 330, 600);
         text_at(pad ? "手柄已识别" : "手柄未识别，请确认 Joy-Con / Pro 手柄已连接",
-                f_small, pad ? gold : red, 330, 610);
+                f_small, pad ? gold : red, 330, 640);
     } else if (state == S_RESULT) {
         if (tex_hero) { SDL_Rect hr = { 100, 150, 220, 260 }; SDL_RenderCopy(ren, tex_hero, NULL, &hr); }
         text_at("所有神庙已点亮！", f_title, cyan, 330, 150);
@@ -1037,6 +1119,18 @@ int main(int argc, char **argv) {
                 if (dx || dy) move_cursor(dx, dy);
             }
             if (time_left_ms() <= 0) on_timeout();
+        } else if (state == S_STUDY) {
+            if (pad && !dpad[0] && !dpad[1] && !dpad[2] && !dpad[3]) {
+                Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+                if (ly > 6000 || ly < -6000) {
+                    if (now - last_study_move >= 180) {
+                        last_study_move = now;
+                        int n = study_count();
+                        study_idx = (study_idx + (ly > 0 ? 1 : n - 1)) % n;
+                        study_show = 0;
+                    }
+                }
+            }
         }
         render();
     }
