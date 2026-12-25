@@ -25,6 +25,15 @@
 #define HERO_SPEED 480
 #define INTERACT_R 135
 
+#define BTN_A 0
+#define BTN_B 1
+#define BTN_X 2
+#define BTN_Y 3
+#define BTN_UP 4
+#define BTN_DOWN 5
+#define BTN_LEFT 6
+#define BTN_RIGHT 7
+
 static const char *MODE_NAME[NMODES] = { "短语英译中", "短语中译英", "反义词配对", "易混短语辨析" };
 static const char *MODE_HINT[NMODES] = {
     "选出对应的中文释义", "选出对应的英文", "选出它的反义词", "选出对应的英文短语"
@@ -58,6 +67,8 @@ static SDL_Renderer *ren;
 static TTF_Font *f_title, *f_q, *f_opt, *f_small, *f_big;
 static SDL_Texture *tex_map, *tex_temple, *tex_hero;
 static SDL_GameController *pad;
+static SDL_Joystick *joy;
+static int btn_prev[8];
 static State state = S_TITLE;
 
 static Temple temples[MAX_TEMPLES];
@@ -480,6 +491,38 @@ static void move_cursor(int dx, int dy) {
     }
 }
 
+static int nearest_target(int *dist);
+static void handle_button(int b) {
+    if (state == S_MAP) {
+        if (b == BTN_A) {
+            int d = 0, t = nearest_target(&d);
+            if (t >= 1000) { map_chests[t - 1000].taken = 1; coins += 40; }
+            else if (t >= 0) start_question(t);
+        } else if (b == BTN_B) state = S_TITLE;
+    } else if (state == S_TITLE) {
+        if (b == BTN_A) start_adventure();
+    } else if (state == S_QUESTION) {
+        if (b == BTN_UP) move_cursor(0, -1);
+        else if (b == BTN_DOWN) move_cursor(0, 1);
+        else if (b == BTN_LEFT) move_cursor(-1, 0);
+        else if (b == BTN_RIGHT) move_cursor(1, 0);
+        else if (b == BTN_A) choose(cursor);
+        else if (b == BTN_X) use_hint();
+        else if (b == BTN_Y) use_freeze();
+        else if (b == BTN_B) state = S_MAP;
+    } else if (state == S_CHEST) {
+        if (b == BTN_A) take_chest();
+    } else if (state == S_FEEDBACK) {
+        if (b == BTN_A) advance();
+        else if (b == BTN_B) state = S_MAP;
+    } else if (state == S_RESULT || state == S_GAMEOVER) {
+        if (b == BTN_A) {
+            if (state == S_GAMEOVER) lives = MAX_LIVES;
+            state = S_MAP;
+        } else if (b == BTN_B) state = S_TITLE;
+    }
+}
+
 static int nearest_target(int *dist) {
     int best_i = -1, best_d = INTERACT_R * INTERACT_R;
     for (int i = 0; i < n_temples; i++) {
@@ -700,6 +743,8 @@ static void render(void) {
         fill((SDL_Rect){ 330, 520, 260, 72 }, 42, 59, 104);
         stroke((SDL_Rect){ 330, 520, 260, 72 }, 126, 226, 255);
         text_center("A 开始冒险", f_opt, white, 460, 540);
+        text_at(pad ? "手柄已识别" : "手柄未识别，请确认 Joy-Con / Pro 手柄已连接",
+                f_small, pad ? gold : red, 330, 610);
     } else if (state == S_RESULT) {
         if (tex_hero) { SDL_Rect hr = { 100, 150, 220, 260 }; SDL_RenderCopy(ren, tex_hero, NULL, &hr); }
         text_at("所有神庙已点亮！", f_title, cyan, 330, 150);
@@ -728,6 +773,17 @@ static void render(void) {
     SDL_RenderPresent(ren);
 }
 
+static void try_open_pad(void) {
+    if (pad) return;
+    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+        if (!joy) joy = SDL_JoystickOpen(i);
+        if (SDL_IsGameController(i)) {
+            pad = SDL_GameControllerOpen(i);
+            if (pad) break;
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     seed_rng();
@@ -749,11 +805,11 @@ int main(int argc, char **argv) {
     if (!f_title || !f_q || !f_opt || !f_small || !f_big) {
         fprintf(stderr, "Cannot load font.ttf\n"); return 1;
     }
-    for (int i = 0; i < SDL_NumJoysticks(); i++) {
-        if (SDL_IsGameController(i)) { pad = SDL_GameControllerOpen(i); if (pad) break; }
-    }
+    try_open_pad();
+    memset(btn_prev, 0, sizeof(btn_prev));
     build_world();
     last_frame = SDL_GetTicks();
+    Uint32 boot_at = SDL_GetTicks();
     int dpad[4] = { 0, 0, 0, 0 };
     SDL_Event ev;
     int running = 1;
@@ -764,43 +820,7 @@ int main(int argc, char **argv) {
         if (dt > 0.05f) dt = 0.05f;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) { running = 0; break; }
-            if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP) {
-                SDL_GameControllerButton b = (SDL_GameControllerButton)ev.cbutton.button;
-                int down = (ev.type == SDL_CONTROLLERBUTTONDOWN);
-                if (b == SDL_CONTROLLER_BUTTON_DPAD_UP) dpad[0] = down;
-                else if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) dpad[1] = down;
-                else if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) dpad[2] = down;
-                else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) dpad[3] = down;
-                if (!down) continue;
-                if (state == S_MAP) {
-                    if (b == SDL_CONTROLLER_BUTTON_A) {
-                        int d = 0, t = nearest_target(&d);
-                        if (t >= 1000) { map_chests[t - 1000].taken = 1; coins += 40; }
-                        else if (t >= 0) start_question(t);
-                    } else if (b == SDL_CONTROLLER_BUTTON_B) state = S_TITLE;
-                } else if (state == S_TITLE) {
-                    if (b == SDL_CONTROLLER_BUTTON_A) start_adventure();
-                } else if (state == S_QUESTION) {
-                    if (b == SDL_CONTROLLER_BUTTON_DPAD_UP) move_cursor(0, -1);
-                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) move_cursor(0, 1);
-                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) move_cursor(-1, 0);
-                    else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) move_cursor(1, 0);
-                    else if (b == SDL_CONTROLLER_BUTTON_A) choose(cursor);
-                    else if (b == SDL_CONTROLLER_BUTTON_X) use_hint();
-                    else if (b == SDL_CONTROLLER_BUTTON_Y) use_freeze();
-                    else if (b == SDL_CONTROLLER_BUTTON_B) state = S_MAP;
-                } else if (state == S_CHEST) {
-                    if (b == SDL_CONTROLLER_BUTTON_A) take_chest();
-                } else if (state == S_FEEDBACK) {
-                    if (b == SDL_CONTROLLER_BUTTON_A) advance();
-                    else if (b == SDL_CONTROLLER_BUTTON_B) state = S_MAP;
-                } else if (state == S_RESULT || state == S_GAMEOVER) {
-                    if (b == SDL_CONTROLLER_BUTTON_A) {
-                        if (state == S_GAMEOVER) lives = MAX_LIVES;
-                        state = S_MAP;
-                    } else if (b == SDL_CONTROLLER_BUTTON_B) state = S_TITLE;
-                }
-            } else if (ev.type == SDL_FINGERDOWN) {
+            else if (ev.type == SDL_FINGERDOWN) {
                 if (state == S_TITLE) start_adventure();
                 else if (state == S_MAP) {
                     int d = 0, t = nearest_target(&d);
@@ -813,6 +833,41 @@ int main(int argc, char **argv) {
                     if (state == S_GAMEOVER) lives = MAX_LIVES;
                     state = S_MAP;
                 }
+            }
+        }
+
+        /* 每帧直接读按键状态，避免 Switch 上按键事件丢失 */
+        try_open_pad();
+        SDL_GameControllerUpdate();
+        if (joy) SDL_JoystickUpdate();
+        {
+            int cur[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            if (pad) {
+                cur[BTN_A] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) != 0;
+                cur[BTN_B] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B) != 0;
+                cur[BTN_X] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_X) != 0;
+                cur[BTN_Y] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y) != 0;
+                cur[BTN_UP] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
+                cur[BTN_DOWN] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
+                cur[BTN_LEFT] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
+                cur[BTN_RIGHT] = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+            } else if (joy) {
+                cur[BTN_A] = SDL_JoystickGetButton(joy, 0) != 0;
+                cur[BTN_B] = SDL_JoystickGetButton(joy, 1) != 0;
+                cur[BTN_X] = SDL_JoystickGetButton(joy, 2) != 0;
+                cur[BTN_Y] = SDL_JoystickGetButton(joy, 3) != 0;
+            }
+            const Uint8 *ks = SDL_GetKeyboardState(NULL);
+            if (ks) {
+                cur[BTN_A] |= ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_Z];
+                cur[BTN_B] |= ks[SDL_SCANCODE_ESCAPE] || ks[SDL_SCANCODE_X];
+            }
+            dpad[0] = cur[BTN_UP]; dpad[1] = cur[BTN_DOWN];
+            dpad[2] = cur[BTN_LEFT]; dpad[3] = cur[BTN_RIGHT];
+            int ready = (SDL_GetTicks() - boot_at) >= 350;
+            for (int i = 0; i < 8; i++) {
+                if (ready && cur[i] && !btn_prev[i]) handle_button(i);
+                btn_prev[i] = cur[i];
             }
         }
 
@@ -852,6 +907,7 @@ int main(int argc, char **argv) {
         render();
     }
     if (pad) SDL_GameControllerClose(pad);
+    if (joy) SDL_JoystickClose(joy);
     if (tex_map) SDL_DestroyTexture(tex_map);
     if (tex_temple) SDL_DestroyTexture(tex_temple);
     if (tex_hero) SDL_DestroyTexture(tex_hero);
