@@ -223,10 +223,14 @@ static void ui_rect(int x, int y, int w, int h, int r, int g, int b, int a) {
             if (a >= 255) { ui_buf[o] = r; ui_buf[o+1] = g; ui_buf[o+2] = b; ui_buf[o+3] = 255; }
             else {
                 float al = a / 255.0f, inv = 1.0f - al;
-                ui_buf[o]   = (unsigned char)(r * al + ui_buf[o]   * inv);
-                ui_buf[o+1] = (unsigned char)(g * al + ui_buf[o+1] * inv);
-                ui_buf[o+2] = (unsigned char)(b * al + ui_buf[o+2] * inv);
-                ui_buf[o+3] = 255;
+                float oa = ui_buf[o+3] / 255.0f;
+                float na = al + oa * inv;
+                if (na > 0.0f) {
+                    ui_buf[o]   = (unsigned char)((r * al + ui_buf[o]   * oa * inv) / na);
+                    ui_buf[o+1] = (unsigned char)((g * al + ui_buf[o+1] * oa * inv) / na);
+                    ui_buf[o+2] = (unsigned char)((b * al + ui_buf[o+2] * oa * inv) / na);
+                }
+                ui_buf[o+3] = (unsigned char)(na * 255.0f);
             }
         }
     }
@@ -259,20 +263,33 @@ static void ui_char(int ch, int x, int y, int r, int g, int b) {
             if (!a) continue;
             int o = (py * UIW + px) * 4;
             float al = a / 255.0f, inv = 1.0f - al;
-            ui_buf[o]   = (unsigned char)(r * al + ui_buf[o]   * inv);
-            ui_buf[o+1] = (unsigned char)(g * al + ui_buf[o+1] * inv);
-            ui_buf[o+2] = (unsigned char)(b * al + ui_buf[o+2] * inv);
-            ui_buf[o+3] = 255;
+            float oa = ui_buf[o+3] / 255.0f;
+            float na = al + oa * inv;
+            if (na > 0.0f) {
+                ui_buf[o]   = (unsigned char)((r * al + ui_buf[o]   * oa * inv) / na);
+                ui_buf[o+1] = (unsigned char)((g * al + ui_buf[o+1] * oa * inv) / na);
+                ui_buf[o+2] = (unsigned char)((b * al + ui_buf[o+2] * oa * inv) / na);
+            }
+            ui_buf[o+3] = (unsigned char)(na * 255.0f);
         }
     }
+}
+static int utf8_codepoint(const char *s) {
+    unsigned char c0 = (unsigned char)s[0];
+    if (c0 < 0x80) return c0;
+    if ((c0 & 0xE0) == 0xC0) return ((c0 & 0x1F) << 6) | ((unsigned char)s[1] & 0x3F);
+    if ((c0 & 0xF0) == 0xE0) return ((c0 & 0x0F) << 12) | (((unsigned char)s[1] & 0x3F) << 6)
+                                   | ((unsigned char)s[2] & 0x3F);
+    if ((c0 & 0xF8) == 0xF0) return ((c0 & 0x07) << 18) | (((unsigned char)s[1] & 0x3F) << 12)
+                                   | (((unsigned char)s[2] & 0x3F) << 6) | ((unsigned char)s[3] & 0x3F);
+    return 0xFFFD;
 }
 static int ui_text_w(const char *s, int size) {
     FT_Set_Pixel_Sizes(face, 0, (FT_UInt)size);
     int w = 0;
     for (const char *p = s; *p; ) {
         int st = utf8_step(p);
-        int ch = 0;
-        for (int i = 0; i < st && i < 4; i++) ch = (ch << 8) | (unsigned char)p[i];
+        int ch = utf8_codepoint(p);
         if (FT_Load_Char(face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) { p += st; continue; }
         w += face->glyph->advance.x / 64;
         p += st;
@@ -286,8 +303,7 @@ static int ui_text(const char *s, int x, int y, int size, int r, int g, int b) {
     for (const char *p = s; *p; ) {
         if (*p == '\n') { pen = x; line += (int)(size * 1.25f); p++; continue; }
         int st = utf8_step(p);
-        int ch = 0;
-        for (int i = 0; i < st && i < 4; i++) ch = (ch << 8) | (unsigned char)p[i];
+        int ch = utf8_codepoint(p);
         if (FT_Load_Char(face, (FT_ULong)ch, FT_LOAD_RENDER) != 0) { p += st; continue; }
         ui_char(ch, pen, y + line, r, g, b);
         pen += face->glyph->advance.x / 64;
