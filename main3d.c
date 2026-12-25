@@ -984,7 +984,17 @@ static int init_gl(void) {
     EGLConfig cfg; EGLint ncfg = 0;
     if (!eglChooseConfig(dpy, cattr, &cfg, 1, &ncfg) || ncfg < 1) { fprintf(stderr, "EGL config failed\n"); return 0; }
     NWindow *win = nwindowGetDefault();
-    nwindowSetDimensions(win, UIW, UIH);
+    /* VI layer 必须与实际显示输出匹配：掌机 720p，底座 1080p。
+       固定写 1920x1080 在非 1080p 输出下会只显示左上角，其余为黑。 */
+    u32 op = appletGetOperationMode();
+    u32 want_w = (op == 0) ? 1280 : 1920;
+    u32 want_h = (op == 0) ? 720 : 1080;
+    Result rc = nwindowSetDimensions(win, want_w, want_h);
+    u32 real_w = want_w, real_h = want_h;
+    if (R_FAILED(rc) || !nwindowGetDimensions(win, &real_w, &real_h)) {
+        real_w = want_w; real_h = want_h;
+    }
+    nwindowSetCrop(win, 0, 0, (s32)real_w, (s32)real_h);
     surf = eglCreateWindowSurface(dpy, cfg, win, NULL);
     const EGLint ctxattr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctxattr);
