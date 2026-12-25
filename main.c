@@ -3,25 +3,27 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <png.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include "questions.h"
 
 #define W 1280
 #define H 720
-#define MAP_W 2560
-#define MAP_H 1600
+#define MAP_W 2688
+#define MAP_H 1536
 #define MAX_TEMPLES 40
 #define INIT_TEMPLES 18
-#define MAX_CHESTS 10
+#define MAX_CHESTS 8
 #define NMODES 4
 
 #define TIME_LIMIT_MS 16000
 #define MAX_LIVES 3
 #define COST_HINT 30
 #define COST_FREEZE 20
-#define MOVE_DELAY 210
-#define HERO_SPEED 290
+#define MOVE_DELAY 150
+#define HERO_SPEED 480
+#define INTERACT_R 135
 
 static const char *MODE_NAME[NMODES] = { "短语英译中", "短语中译英", "反义词配对", "易混短语辨析" };
 static const char *MODE_HINT[NMODES] = {
@@ -29,6 +31,7 @@ static const char *MODE_HINT[NMODES] = {
 };
 static const char *OPT_LABEL[4] = { "1", "2", "3", "4" };
 static const char *SAVE_PATH = "/switch/englishquiz/save.dat";
+static const char *ASSET_DIR = "/switch/englishquiz/assets/";
 
 typedef struct {
     char q[600];
@@ -53,6 +56,7 @@ typedef enum {
 static SDL_Window *win;
 static SDL_Renderer *ren;
 static TTF_Font *f_title, *f_q, *f_opt, *f_small, *f_big;
+static SDL_Texture *tex_map, *tex_temple, *tex_hero;
 static SDL_GameController *pad;
 static State state = S_TITLE;
 
@@ -60,9 +64,9 @@ static Temple temples[MAX_TEMPLES];
 static int n_temples = 0, done_count = 0, active_temple = -1;
 static MapChest map_chests[MAX_CHESTS];
 static int n_mapchests = 0;
-static float hx = 1280.0f, hy = 800.0f;
-static int hero_dir = 0, hero_step = 0;
-static Uint32 last_step = 0;
+static float hx = 900.0f, hy = 768.0f;
+static int hero_step = 0;
+static Uint32 last_step = 0, last_frame = 0;
 static int cam_x = 0, cam_y = 0;
 
 static int cursor = 0, score = 0, streak = 0, best = 0, right = 0, picked = -1;
@@ -120,6 +124,57 @@ static TTF_Font *load_font(int size) {
     return NULL;
 }
 
+static SDL_Texture *load_png(const char *name) {
+    const char *dirs[] = { ASSET_DIR, "./assets/", "./", "/switch/englishquiz/" };
+    char path[320];
+    FILE *f = NULL;
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        snprintf(path, sizeof(path), "%s%s", dirs[i], name);
+        f = fopen(path, "rb");
+        if (f) break;
+    }
+    if (!f) { fprintf(stderr, "Cannot open asset %s\n", name); return NULL; }
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png) { fclose(f); return NULL; }
+    png_infop info = png_create_info_struct(png);
+    if (!info) { png_destroy_read_struct(&png, NULL, NULL); fclose(f); return NULL; }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, NULL); fclose(f); return NULL;
+    }
+    png_init_io(png, f);
+    png_read_info(png, info);
+    png_uint_32 pw = png_get_image_width(png, info);
+    png_uint_32 ph = png_get_image_height(png, info);
+    int depth = png_get_bit_depth(png, info);
+    int ctype = png_get_color_type(png, info);
+    if (depth == 16) png_set_strip_16(png);
+    if (ctype == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (ctype == PNG_COLOR_TYPE_GRAY && depth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+    if (ctype == PNG_COLOR_TYPE_GRAY || ctype == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(png);
+    if (ctype != PNG_COLOR_TYPE_RGB_ALPHA) png_set_add_alpha(png, 255, PNG_FILLER_AFTER);
+    png_read_update_info(png, info);
+    int stride = (int)png_get_rowbytes(png, info);
+    Uint8 *buf = (Uint8 *)malloc((size_t)stride * ph);
+    png_bytep *rows = (png_bytep *)malloc(sizeof(png_bytep) * ph);
+    if (!buf || !rows) { free(buf); free(rows); png_destroy_read_struct(&png, &info, NULL); fclose(f); return NULL; }
+    for (png_uint_32 y = 0; y < ph; y++) rows[y] = buf + y * stride;
+    png_read_image(png, rows);
+    png_read_end(png, NULL);
+    fclose(f);
+    free(rows);
+    png_destroy_read_struct(&png, &info, NULL);
+    SDL_Surface *s = SDL_CreateRGBSurfaceFrom(buf, (int)pw, (int)ph, 32, stride,
+                                             0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000);
+    SDL_Texture *t = NULL;
+    if (s) {
+        t = SDL_CreateTextureFromSurface(ren, s);
+        SDL_FreeSurface(s);
+    }
+    free(buf);
+    return t;
+}
+
 static void fill(SDL_Rect r, Uint8 cr, Uint8 cg, Uint8 cb) {
     SDL_SetRenderDrawColor(ren, cr, cg, cb, 255);
     SDL_RenderFillRect(ren, &r);
@@ -143,70 +198,17 @@ static void heart(int cx, int cy, int s, Uint8 cr, Uint8 cg, Uint8 cb) {
         fill((SDL_Rect){ cx - w, cy + dy - s / 4, w * 2 + 1, 1 }, cr, cg, cb);
     }
 }
-static void mountain(int cx, int by, int h, int w, Uint8 cr, Uint8 cg, Uint8 cb) {
-    for (int dy = 0; dy < h; dy++) {
-        int half = (w * (h - dy)) / (2 * h);
-        fill((SDL_Rect){ cx - half, by - h + dy, half * 2 + 1, 1 }, cr, cg, cb);
-    }
-}
-
-/* 原创绿衣小勇者：pose 0=待机 1=举剑庆祝 2=受击 3=开宝箱 4=行走 */
-static void hero(int x, int y, int sc, int pose, int hurt, int dir, int step) {
-    int u = 5 * sc;
-    Uint8 skin[3] = { 255, 216, 178 }, green[3] = { 62, 186, 108 };
-    Uint8 dark[3] = { 34, 118, 68 }, brown[3] = { 138, 92, 52 };
-    if (hurt) { green[0] = 235; green[1] = 110; green[2] = 110; dark[0] = 170; dark[1] = 60; dark[2] = 60; }
-    int bob = (pose == 1) ? -u : (pose == 2) ? u : ((pose == 4 && step) ? -u / 2 : 0);
-    int y0 = y + bob;
-    int leg = (pose == 4 && step) ? u : 0;
-
-    fill((SDL_Rect){ x + 2 * u, y + 19 * u, 12 * u, 2 * u }, 20, 30, 52);
-    fill((SDL_Rect){ x + (4 - leg) * u, y0 + 16 * u, 4 * u, 3 * u }, brown[0], brown[1], brown[2]);
-    fill((SDL_Rect){ x + (9 + leg) * u, y0 + 16 * u, 4 * u, 3 * u }, brown[0], brown[1], brown[2]);
-    fill((SDL_Rect){ x + 3 * u, y0 + 9 * u, 11 * u, 7 * u }, green[0], green[1], green[2]);
-    fill((SDL_Rect){ x + 3 * u, y0 + 9 * u, 2 * u, 7 * u }, dark[0], dark[1], dark[2]);
-    fill((SDL_Rect){ x + 3 * u, y0 + 13 * u, 11 * u, 2 * u }, brown[0], brown[1], brown[2]);
-    fill((SDL_Rect){ x + 8 * u, y0 + 13 * u, 2 * u, 2 * u }, 255, 209, 102);
-    fill((SDL_Rect){ x + 4 * u, y0 + 4 * u, 9 * u, 5 * u }, skin[0], skin[1], skin[2]);
-    if (dir != 1) {
-        fill((SDL_Rect){ x + 6 * u, y0 + 6 * u, u, u }, 30, 35, 50);
-        fill((SDL_Rect){ x + 10 * u, y0 + 6 * u, u, u }, 30, 35, 50);
-    }
-    if (pose == 2) fill((SDL_Rect){ x + 7 * u, y0 + 8 * u, 3 * u, u }, 170, 60, 60);
-    else fill((SDL_Rect){ x + 7 * u, y0 + 8 * u, 3 * u, u / 2 + 1 }, 150, 90, 70);
-    for (int i = 0; i < 5; i++) {
-        fill((SDL_Rect){ x + (6 - i) * u, y0 + (4 - i) * u, (9 + 2 * i) * u, u }, green[0], green[1], green[2]);
-    }
-    fill((SDL_Rect){ x + 2 * u, y0 + 4 * u, 13 * u, u }, dark[0], dark[1], dark[2]);
-    fill((SDL_Rect){ x + u, y0 + 10 * u, 3 * u, 6 * u }, 70, 130, 215);
-    stroke((SDL_Rect){ x + u, y0 + 10 * u, 3 * u, 6 * u }, 255, 209, 102);
-    fill((SDL_Rect){ x + 2 * u, y0 + 12 * u, u, 2 * u }, 255, 209, 102);
-    if (pose == 1 || pose == 3) {
-        fill((SDL_Rect){ x + 14 * u, y0 + 2 * u, 2 * u, 9 * u }, 215, 230, 245);
-        fill((SDL_Rect){ x + 13 * u, y0 + 10 * u, 4 * u, u }, 255, 209, 102);
-        fill((SDL_Rect){ x + 14 * u, y0 + 11 * u, 2 * u, 3 * u }, brown[0], brown[1], brown[2]);
-        if (pose == 1) {
-            fill((SDL_Rect){ x + 17 * u, y0 + u, u, u }, 255, 235, 130);
-            fill((SDL_Rect){ x + 11 * u, y0 + 4 * u, u, u }, 255, 235, 130);
-        }
-    } else {
-        fill((SDL_Rect){ x + 14 * u, y0 + 8 * u, 2 * u, 8 * u }, 215, 230, 245);
-        fill((SDL_Rect){ x + 13 * u, y0 + 10 * u, 4 * u, u }, 255, 209, 102);
-        fill((SDL_Rect){ x + 14 * u, y0 + 15 * u, 2 * u, 3 * u }, brown[0], brown[1], brown[2]);
-    }
-}
-
-static void chest_icon(int cx, int cy, int s, int open) {
-    int x = cx - 4 * s, y = cy - 3 * s;
-    fill((SDL_Rect){ x, y, 8 * s, 6 * s }, 150, 96, 48);
-    stroke((SDL_Rect){ x, y, 8 * s, 6 * s }, 255, 209, 102);
-    fill((SDL_Rect){ x, y + s, 8 * s, s }, 255, 209, 102);
-    if (open) {
-        fill((SDL_Rect){ x, y - 2 * s, 8 * s, 3 * s }, 185, 125, 62);
-        stroke((SDL_Rect){ x, y - 2 * s, 8 * s, 3 * s }, 255, 209, 102);
-        fill((SDL_Rect){ x + s, y - s, 6 * s, 2 * s }, 255, 225, 130);
-    }
-    fill((SDL_Rect){ cx - s, y + 2 * s, 2 * s, 2 * s }, 255, 215, 90);
+static void draw_chest(int x, int y) {
+    /* 脚底在 y，宝箱立体绘制 */
+    fill((SDL_Rect){ x - 34, y - 8, 68, 10 }, 24, 32, 30);
+    fill((SDL_Rect){ x - 30, y - 40, 60, 34 }, 148, 94, 48);
+    stroke((SDL_Rect){ x - 30, y - 40, 60, 34 }, 255, 209, 102);
+    fill((SDL_Rect){ x - 30, y - 28, 60, 5 }, 255, 209, 102);
+    fill((SDL_Rect){ x - 34, y - 48, 68, 12 }, 168, 110, 56);
+    stroke((SDL_Rect){ x - 34, y - 48, 68, 12 }, 255, 209, 102);
+    fill((SDL_Rect){ x - 6, y - 32, 12, 14 }, 255, 224, 110);
+    stroke((SDL_Rect){ x - 6, y - 32, 12, 14 }, 130, 80, 30);
+    disc(x, y - 54, 5, 126, 226, 255);
 }
 
 static int draw_wrap(const char *text, TTF_Font *font, SDL_Color col, int x, int y, int maxw, int lineh) {
@@ -336,7 +338,6 @@ static void make_question(int real, Question *out) {
     }
 }
 
-/* 生成地图上的神庙与宝箱 */
 static void add_temple(int x, int y, int kind) {
     if (n_temples >= MAX_TEMPLES) return;
     Temple *t = &temples[n_temples++];
@@ -345,25 +346,19 @@ static void add_temple(int x, int y, int kind) {
 }
 static void build_world(void) {
     n_temples = 0; done_count = 0; active_temple = -1;
-    static const int px[INIT_TEMPLES] = {
-        260, 640, 1080, 1520, 1980, 2320,
-        420, 900, 1360, 1820, 2240,
-        300, 780, 1220, 1680, 2100,
-        560, 1460
-    };
-    static const int py[INIT_TEMPLES] = {
-        230, 190, 280, 220, 260, 400,
-        610, 560, 640, 590, 680,
-        1030, 980, 1100, 1040, 1120,
-        1380, 1360
-    };
-    for (int i = 0; i < INIT_TEMPLES; i++) {
-        int kind = (i + (int)(rnd() % 4)) % NMODES;
-        add_temple(px[i], py[i], kind);
+    static const int gx[6] = { 250, 700, 1150, 1600, 2050, 2450 };
+    static const int gy[3] = { 260, 780, 1300 };
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 6; c++) {
+            int i = r * 6 + c;
+            int x = gx[c] + (int)(rnd() % 90) - 45;
+            int y = gy[r] + (int)(rnd() % 80) - 40;
+            add_temple(x, y, (i + (int)(rnd() % 4)) % NMODES);
+        }
     }
     n_mapchests = 0;
-    static const int cx[MAX_CHESTS] = { 480, 1250, 1960, 700, 1620, 2250, 1000, 1850 };
-    static const int cy[MAX_CHESTS] = { 430, 450, 500, 840, 850, 900, 1280, 1250 };
+    static const int cx[MAX_CHESTS] = { 470, 940, 1380, 1820, 2260, 620, 1500, 2320 };
+    static const int cy[MAX_CHESTS] = { 520, 500, 540, 520, 560, 1040, 1060, 1040 };
     for (int i = 0; i < MAX_CHESTS; i++) {
         map_chests[i].x = cx[i]; map_chests[i].y = cy[i]; map_chests[i].taken = 0;
     }
@@ -371,12 +366,12 @@ static void build_world(void) {
 static void summon_temples(int count) {
     for (int k = 0; k < count && n_temples < MAX_TEMPLES; k++) {
         for (int tries = 0; tries < 40; tries++) {
-            int x = 160 + (int)(rnd() % (MAP_W - 320));
-            int y = 160 + (int)(rnd() % (MAP_H - 320));
+            int x = 180 + (int)(rnd() % (MAP_W - 360));
+            int y = 220 + (int)(rnd() % (MAP_H - 380));
             int ok = 1;
             for (int i = 0; i < n_temples; i++) {
                 int dx = temples[i].x - x, dy = temples[i].y - y;
-                if (dx * dx + dy * dy < 190 * 190) { ok = 0; break; }
+                if (dx * dx + dy * dy < 240 * 240) { ok = 0; break; }
             }
             if (ok) { add_temple(x, y, (int)(rnd() % NMODES)); break; }
         }
@@ -386,7 +381,7 @@ static void summon_temples(int count) {
 static void start_question(int ti) {
     active_temple = ti;
     cursor = 0; picked = -1; timed_out = 0; gain = 0; new_chest = 0;
-    hint_used = 0; bonus_ms = 0; double_next = 0;
+    hint_used = 0; bonus_ms = 0; double_next = 0; last_move = 0;
     for (int i = 0; i < 4; i++) hidden[i] = 0;
     factor = (streak >= 5) ? 3 : (streak >= 2) ? 2 : 1;
     q_start = SDL_GetTicks();
@@ -395,7 +390,7 @@ static void start_question(int ti) {
 static void start_adventure(void) {
     score = 0; streak = 0; best = 0; right = 0;
     lives = MAX_LIVES; coins = 50; factor = 1;
-    hx = 1280.0f; hy = 800.0f;
+    hx = 900.0f; hy = 768.0f;
     build_world();
     state = S_MAP;
 }
@@ -485,62 +480,8 @@ static void move_cursor(int dx, int dy) {
     }
 }
 
-static void draw_terrain(void) {
-    fill((SDL_Rect){ 0, 0, W, H }, 58, 112, 68);
-    /* 草地纹理（确定性，固定坐标，随摄像机滚动） */
-    unsigned int s = 0x13579bdfu;
-    for (int i = 0; i < 420; i++) {
-        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
-        int gx = (int)(s % MAP_W) - cam_x;
-        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
-        int gy = (int)(s % MAP_H) - cam_y;
-        if (gx < -80 || gx > W + 80 || gy < -80 || gy > H + 80) continue;
-        int shade = (int)(s % 3);
-        fill((SDL_Rect){ gx, gy, 64, 40 }, shade ? 64 : 52, shade ? 124 : 104, shade ? 74 : 62);
-    }
-    /* 河流 */
-    for (int y = 0; y < MAP_H; y += 12) {
-        int rx = 1160 + (int)(90.0 * sin(y * 0.004)) - cam_x;
-        int ry = y - cam_y;
-        if (ry < -20 || ry > H + 20) continue;
-        fill((SDL_Rect){ rx, ry, 90, 14 }, 54, 126, 198);
-        fill((SDL_Rect){ rx + 12, ry, 66, 14 }, 72, 154, 224);
-    }
-    /* 湖泊 */
-    disc(420 - cam_x, 800 - cam_y, 95, 54, 126, 198);
-    disc(420 - cam_x, 800 - cam_y, 80, 72, 154, 224);
-    disc(2080 - cam_x, 760 - cam_y, 70, 54, 126, 198);
-    disc(2080 - cam_x, 760 - cam_y, 56, 72, 154, 224);
-    /* 山脉 */
-    static const int mx[8] = { 180, 760, 1480, 2200, 340, 1120, 1860, 2380 };
-    static const int my[8] = { 480, 380, 470, 520, 1250, 1340, 1180, 1280 };
-    for (int i = 0; i < 8; i++) {
-        int x = mx[i] - cam_x, y = my[i] - cam_y;
-        if (x < -120 || x > W + 120 || y < -120 || y > H + 120) continue;
-        mountain(x, y, 110, 160, 118, 112, 104);
-        mountain(x + 28, y + 6, 80, 110, 145, 140, 132);
-    }
-    /* 树林 */
-    for (int i = 0; i < 46; i++) {
-        int tx = (int)((i * 397 + 110) % (MAP_W - 120)) + 60;
-        int ty = (int)((i * 823 + 90) % (MAP_H - 120)) + 60;
-        int x = tx - cam_x, y = ty - cam_y;
-        if (x < -50 || x > W + 50 || y < -50 || y > H + 50) continue;
-        fill((SDL_Rect){ x - 5, y, 10, 26 }, 110, 76, 44);
-        disc(x, y - 8, 26, 28, 96, 52);
-        disc(x - 10, y - 16, 18, 36, 118, 62);
-    }
-    /* 神庙之间的道路 */
-    SDL_SetRenderDrawColor(ren, 178, 148, 96, 255);
-    for (int i = 1; i < n_temples; i++) {
-        int x1 = temples[i - 1].x - cam_x, y1 = temples[i - 1].y - cam_y;
-        int x2 = temples[i].x - cam_x, y2 = temples[i].y - cam_y;
-        for (int k = -3; k <= 3; k++) SDL_RenderDrawLine(ren, x1, y1 + k, x2, y2 + k);
-    }
-}
-
 static int nearest_target(int *dist) {
-    int best_i = -1, best_d = 105 * 105;
+    int best_i = -1, best_d = INTERACT_R * INTERACT_R;
     for (int i = 0; i < n_temples; i++) {
         if (temples[i].done) continue;
         int dx = temples[i].x - (int)hx, dy = temples[i].y - (int)hy;
@@ -564,38 +505,61 @@ static void render_map(void) {
     if (cam_y < 0) cam_y = 0;
     if (cam_x > MAP_W - W) cam_x = MAP_W - W;
     if (cam_y > MAP_H - H) cam_y = MAP_H - H;
-    draw_terrain();
+    SDL_Rect src = { cam_x, cam_y, W, H };
+    SDL_Rect dst = { 0, 0, W, H };
+    if (tex_map) SDL_RenderCopy(ren, tex_map, &src, &dst);
+    else fill(dst, 58, 112, 68);
 
-    SDL_Color white = { 235, 242, 255, 255 }, cyan = { 126, 226, 255, 255 };
-    SDL_Color gold = { 255, 209, 102, 255 }, dim = { 180, 196, 224, 255 };
+    SDL_Color white = { 255, 255, 255, 255 }, cyan = { 126, 226, 255, 255 };
+    SDL_Color gold = { 255, 215, 100, 255 }, dim = { 230, 240, 255, 255 };
+    int d = 0, target = nearest_target(&d);
 
     for (int i = 0; i < n_temples; i++) {
         int x = temples[i].x - cam_x, y = temples[i].y - cam_y;
-        if (x < -90 || x > W + 90 || y < -90 || y > H + 90) continue;
+        if (x < -160 || x > W + 160 || y < -160 || y > H + 160) continue;
         int done = temples[i].done;
-        fill((SDL_Rect){ x - 42, y + 18, 84, 18 }, 130, 126, 118);
-        fill((SDL_Rect){ x - 34, y - 14, 68, 34 }, done ? 150 : 112, done ? 138 : 118, done ? 96 : 112);
-        stroke((SDL_Rect){ x - 34, y - 14, 68, 34 }, done ? 255 : 175, done ? 209 : 185, done ? 102 : 195);
-        fill((SDL_Rect){ x - 14, y - 4, 28, 24 }, 36, 42, 62);
+        int size = (i == target) ? 164 : 150;
+        if (i == target) {
+            disc(x, y - 24, 82, 255, 225, 120);
+            disc(x, y - 24, 72, 126, 226, 255);
+        } else if (done) {
+            disc(x, y - 24, 66, 255, 215, 100);
+        }
+        fill((SDL_Rect){ x - 56, y - 10, 112, 14 }, 30, 40, 40);
+        if (tex_temple) {
+            SDL_Rect tr = { x - size / 2, y - size + 14, size, size };
+            SDL_RenderCopy(ren, tex_temple, NULL, &tr);
+        }
         if (done) {
-            disc(x, y - 28, 10, 255, 215, 90);
-            text_center("已点亮", f_small, gold, x, y + 40);
+            fill((SDL_Rect){ x - 54, y - 22, 108, 28 }, 30, 60, 42);
+            stroke((SDL_Rect){ x - 54, y - 22, 108, 28 }, 255, 209, 102);
+            text_center("已点亮", f_small, gold, x, y - 20);
         } else {
-            disc(x, y - 28, 9, 100, 210, 255);
-            text_center(MODE_NAME[temples[i].kind], f_small, white, x, y + 40);
+            char label[64];
+            snprintf(label, sizeof(label), "%s", MODE_NAME[temples[i].kind]);
+            fill((SDL_Rect){ x - 72, y + 6, 144, 28 }, 18, 28, 48);
+            stroke((SDL_Rect){ x - 72, y + 6, 144, 28 }, 126, 226, 255);
+            text_center(label, f_small, white, x, y + 8);
         }
     }
     for (int i = 0; i < MAX_CHESTS; i++) {
         if (map_chests[i].taken) continue;
         int x = map_chests[i].x - cam_x, y = map_chests[i].y - cam_y;
-        if (x < -60 || x > W + 60 || y < -60 || y > H + 60) continue;
-        chest_icon(x, y, 3, 0);
+        if (x < -80 || x > W + 80 || y < -80 || y > H + 80) continue;
+        if (1000 + i == target) disc(x, y - 20, 52, 255, 225, 120);
+        draw_chest(x, y);
     }
 
-    int walking = (SDL_GetTicks() - last_step < 140) ? 1 : 0;
-    hero(hx - cam_x - 40, hy - cam_y - 70, 4, walking ? 4 : 0, 0, hero_dir, hero_step);
+    /* 勇者脚底对齐逻辑坐标 (hx, hy) */
+    int hx_s = (int)hx - cam_x, hy_s = (int)hy - cam_y;
+    int bob = (SDL_GetTicks() - last_step < 140) ? 3 : 0;
+    if (tex_hero) {
+        SDL_Rect hr = { hx_s - 48, hy_s - 114 - bob, 96, 114 };
+        SDL_RenderCopy(ren, tex_hero, NULL, &hr);
+    } else {
+        fill((SDL_Rect){ hx_s - 20, hy_s - 60, 40, 60 }, 62, 186, 108);
+    }
 
-    /* 顶部 HUD */
     fill((SDL_Rect){ 0, 0, W, 76 }, 16, 22, 40);
     text_at("勇者大冒险", f_opt, cyan, 30, 18);
     char buf[160];
@@ -605,20 +569,20 @@ static void render_map(void) {
     for (int i = 0; i < MAX_LIVES; i++) {
         heart(1030 + i * 40, 36, 16, i < lives ? 251 : 60, i < lives ? 113 : 72, i < lives ? 133 : 98);
     }
-    text_at("摇杆行走 · 靠近神庙按 A 挑战", f_small, dim, 30, 682);
+    fill((SDL_Rect){ 0, H - 44, W, 44 }, 16, 22, 40);
+    text_at("摇杆行走 · 靠近发光神庙按 A 挑战", f_small, dim, 30, H - 34);
 
-    int d = 0, target = nearest_target(&d);
     if (target >= 0) {
         const char *msg = (target >= 1000) ? "按 A 开启宝箱" : "按 A 进入神庙挑战";
-        fill((SDL_Rect){ 420, 620, 440, 50 }, 32, 46, 82);
-        stroke((SDL_Rect){ 420, 620, 440, 50 }, 126, 226, 255);
-        text_center(msg, f_opt, gold, 640, 630);
+        fill((SDL_Rect){ 420, H - 104, 440, 50 }, 32, 46, 82);
+        stroke((SDL_Rect){ 420, H - 104, 440, 50 }, 126, 226, 255);
+        text_center(msg, f_opt, gold, 640, H - 94);
     }
 }
 
 static void render_quiz(void) {
     SDL_Color cyan = { 126, 226, 255, 255 }, white = { 235, 242, 255, 255 };
-    SDL_Color dim = { 150, 168, 204, 255 }, gold = { 255, 209, 102, 255 };
+    SDL_Color dim = { 170, 188, 220, 255 }, gold = { 255, 209, 102, 255 };
     SDL_Color green = { 74, 222, 128, 255 }, red = { 251, 113, 133, 255 };
     Question *q = &temples[active_temple].q;
     char buf[160];
@@ -643,14 +607,14 @@ static void render_quiz(void) {
     }
     if (double_next) text_at("下题双倍分!", f_small, gold, 1020, 220);
 
-    int pose = 0, hurt = 0;
-    if (state == S_CHEST) {
-        pose = 3;
-    } else if (state == S_FEEDBACK) {
-        if (picked == q->correct) pose = 1;
-        else { pose = 2; hurt = 1; }
+    if (tex_hero) {
+        SDL_Rect hr = { 1120, 190, 110, 130 };
+        SDL_RenderCopy(ren, tex_hero, NULL, &hr);
     }
-    hero(1120, 190, 4, pose, hurt, 0, 0);
+    if (tex_temple) {
+        SDL_Rect tr = { 30, 120, 90, 90 };
+        SDL_RenderCopy(ren, tex_temple, NULL, &tr);
+    }
 
     int bx[2] = { 60, 660 }, by[2] = { 330, 465 };
     for (int i = 0; i < 4; i++) {
@@ -665,6 +629,7 @@ static void render_quiz(void) {
         }
         fill(box, r, g, b);
         stroke(box, br, bg, bb);
+        if (!hidden[i] && i == cursor && state == S_QUESTION) stroke((SDL_Rect){ box.x + 3, box.y + 3, box.w - 6, box.h - 6 }, 126, 226, 255);
         text_at(OPT_LABEL[i], f_opt, hidden[i] ? dim : cyan, box.x + 20, box.y + 34);
         if (hidden[i]) text_at("已排除", f_small, dim, box.x + 90, box.y + 38);
         else draw_wrap(q->opts[i], f_opt, white, box.x + 76, box.y + 28, 455, 34);
@@ -676,7 +641,7 @@ static void render_quiz(void) {
     fill((SDL_Rect){ 60, 596, (W - 120) * left / TIME_LIMIT_MS, 10 }, tr, tg, tb);
 
     if (state == S_CHEST) {
-        chest_icon(280, 650, 4, 1);
+        draw_chest(280, 670);
         const char *msg = (chest_reward == 1) ? "宝箱！地图上新增 3 座神庙" :
                           (chest_reward == 2) ? (lives < MAX_LIVES ? "宝箱！生命 +1" : "宝箱！金币 +50") :
                                                 "宝箱！金币 +60，下题双倍分";
@@ -715,21 +680,28 @@ static void render(void) {
     SDL_Color dim = { 150, 168, 204, 255 }, gold = { 255, 209, 102, 255 };
     SDL_Color red = { 251, 113, 133, 255 };
     if (state == S_TITLE) {
-        hero(110, 150, 6, 0, 0, 0, 0);
-        text_at("英语闯关 · 勇者大冒险", f_title, cyan, 340, 150);
-        text_at("在广袤的地图上自由行走，点亮每一座英语神庙", f_q, white, 340, 230);
-        text_at("摇杆移动 · 靠近神庙按 A 挑战 · 只按 A 选定答案", f_opt, gold, 340, 320);
-        text_at("答对点亮神庙、攒连击、开宝箱；宝箱会召唤更多神庙", f_small, dim, 340, 390);
+        if (tex_hero) {
+            SDL_Rect hr = { 80, 140, 220, 260 };
+            SDL_RenderCopy(ren, tex_hero, NULL, &hr);
+        }
+        if (tex_temple) {
+            SDL_Rect tr = { 980, 160, 220, 220 };
+            SDL_RenderCopy(ren, tex_temple, NULL, &tr);
+        }
+        text_at("英语闯关 · 勇者大冒险", f_title, cyan, 330, 150);
+        text_at("在广袤的地图上自由行走，点亮每一座英语神庙", f_q, white, 330, 230);
+        text_at("摇杆移动 · 靠近神庙按 A 挑战 · 只按 A 选定答案", f_opt, gold, 330, 320);
+        text_at("答对点亮神庙、攒连击、开宝箱；宝箱会召唤更多神庙", f_small, dim, 330, 390);
         if (best_score > 0) {
             char buf[128];
             snprintf(buf, sizeof(buf), "历史最高 %d 分    最多点亮 %d 座神庙", best_score, best_temples);
-            text_at(buf, f_small, dim, 340, 450);
+            text_at(buf, f_small, dim, 330, 450);
         }
-        fill((SDL_Rect){ 340, 520, 260, 72 }, 42, 59, 104);
-        stroke((SDL_Rect){ 340, 520, 260, 72 }, 126, 226, 255);
-        text_center("A 开始冒险", f_opt, white, 470, 540);
+        fill((SDL_Rect){ 330, 520, 260, 72 }, 42, 59, 104);
+        stroke((SDL_Rect){ 330, 520, 260, 72 }, 126, 226, 255);
+        text_center("A 开始冒险", f_opt, white, 460, 540);
     } else if (state == S_RESULT) {
-        hero(120, 160, 6, 1, 0, 0, 0);
+        if (tex_hero) { SDL_Rect hr = { 100, 150, 220, 260 }; SDL_RenderCopy(ren, tex_hero, NULL, &hr); }
         text_at("所有神庙已点亮！", f_title, cyan, 330, 150);
         char buf[160];
         snprintf(buf, sizeof(buf), "总得分 %d      答对 %d 题      最高连击 %d", score, right, best);
@@ -741,7 +713,7 @@ static void render(void) {
         text_center("A 继续冒险", f_opt, white, 500, 460);
         text_center("B 返回标题", f_opt, white, 790, 460);
     } else {
-        hero(120, 160, 6, 2, 1, 0, 0);
+        if (tex_hero) { SDL_Rect hr = { 100, 150, 220, 260 }; SDL_RenderCopy(ren, tex_hero, NULL, &hr); }
         text_at("勇者倒下了…", f_title, red, 330, 150);
         char buf[160];
         snprintf(buf, sizeof(buf), "本局得分 %d      已点亮 %d 座神庙", score, done_count);
@@ -760,7 +732,6 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     seed_rng();
     load_save();
-    build_world();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_TIMER) < 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1;
     }
@@ -769,22 +740,28 @@ int main(int argc, char **argv) {
     ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     f_title = load_font(40);
     f_q = load_font(38);
-    f_opt = load_font(28);
+    f_opt = load_font(30);
     f_small = load_font(22);
     f_big = load_font(72);
+    tex_map = load_png("game_map.png");
+    tex_temple = load_png("game_temple.png");
+    tex_hero = load_png("game_hero.png");
     if (!f_title || !f_q || !f_opt || !f_small || !f_big) {
-        fprintf(stderr, "Cannot load font.ttf (place it next to the .nro or in /switch/englishquiz/)\n");
-        return 1;
+        fprintf(stderr, "Cannot load font.ttf\n"); return 1;
     }
     for (int i = 0; i < SDL_NumJoysticks(); i++) {
         if (SDL_IsGameController(i)) { pad = SDL_GameControllerOpen(i); if (pad) break; }
     }
-
-    /* 地图输入状态 */
+    build_world();
+    last_frame = SDL_GetTicks();
     int dpad[4] = { 0, 0, 0, 0 };
     SDL_Event ev;
     int running = 1;
     while (running) {
+        Uint32 now = SDL_GetTicks();
+        float dt = (now - last_frame) / 1000.0f;
+        last_frame = now;
+        if (dt > 0.05f) dt = 0.05f;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) { running = 0; break; }
             if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP) {
@@ -844,8 +821,8 @@ int main(int argc, char **argv) {
             if (pad) {
                 Sint16 lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
                 Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                if (lx > 5000 || lx < -5000) ax = lx / 32767.0f;
-                if (ly > 5000 || ly < -5000) ay = ly / 32767.0f;
+                if (lx > 2500 || lx < -2500) ax = lx / 32767.0f;
+                if (ly > 2500 || ly < -2500) ay = ly / 32767.0f;
             }
             if (dpad[3]) ax = 1.0f;
             if (dpad[2]) ax = -1.0f;
@@ -854,23 +831,20 @@ int main(int argc, char **argv) {
             if (ax != 0 || ay != 0) {
                 float len = sqrtf(ax * ax + ay * ay);
                 if (len > 1.0f) { ax /= len; ay /= len; }
-                hx += ax * HERO_SPEED * 0.016f;
-                hy += ay * HERO_SPEED * 0.016f;
-                if (hx < 50) hx = 50;
-                if (hx > MAP_W - 50) hx = MAP_W - 50;
-                if (hy < 80) hy = 80;
-                if (hy > MAP_H - 50) hy = MAP_H - 50;
-                if (fabsf(ax) > fabsf(ay)) hero_dir = ax > 0 ? 3 : 2;
-                else hero_dir = ay > 0 ? 0 : 1;
-                Uint32 now = SDL_GetTicks();
-                if (now - last_step > 140) { last_step = now; hero_step ^= 1; }
+                hx += ax * HERO_SPEED * dt;
+                hy += ay * HERO_SPEED * dt;
+                if (hx < 60) hx = 60;
+                if (hx > MAP_W - 60) hx = MAP_W - 60;
+                if (hy < 90) hy = 90;
+                if (hy > MAP_H - 60) hy = MAP_H - 60;
+                if (now - last_step > 130) { last_step = now; hero_step ^= 1; }
             }
         } else if (state == S_QUESTION) {
             if (pad && !dpad[0] && !dpad[1] && !dpad[2] && !dpad[3]) {
                 Sint16 lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
                 Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                int dx = (lx > 8000) ? 1 : (lx < -8000 ? -1 : 0);
-                int dy = (ly > 8000) ? 1 : (ly < -8000 ? -1 : 0);
+                int dx = (lx > 6000) ? 1 : (lx < -6000 ? -1 : 0);
+                int dy = (ly > 6000) ? 1 : (ly < -6000 ? -1 : 0);
                 if (dx || dy) move_cursor(dx, dy);
             }
             if (time_left_ms() <= 0) on_timeout();
@@ -878,6 +852,9 @@ int main(int argc, char **argv) {
         render();
     }
     if (pad) SDL_GameControllerClose(pad);
+    if (tex_map) SDL_DestroyTexture(tex_map);
+    if (tex_temple) SDL_DestroyTexture(tex_temple);
+    if (tex_hero) SDL_DestroyTexture(tex_hero);
     TTF_CloseFont(f_title); TTF_CloseFont(f_q); TTF_CloseFont(f_opt);
     TTF_CloseFont(f_small); TTF_CloseFont(f_big);
     TTF_Quit(); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
