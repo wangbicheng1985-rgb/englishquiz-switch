@@ -24,8 +24,10 @@
 #define COST_FREEZE 20
 #define MOVE_DELAY 140
 #define INTERACT_R 135
-#define HOP_MS 105
-#define HOP_DIST 46
+#define HOP_MS 165
+#define HOP_DIST 52
+#define AXIS_DEAD 4200
+#define AXIS_REPEAT 190
 
 #define BTN_A 0
 #define BTN_B 1
@@ -78,6 +80,8 @@ static Uint32 last_study_move = 0;
 static int btn_prev[8];
 static int confirm_raw = -1, raw_prev_a = 0, raw_prev_b = 0;
 static int prev_l = 0, prev_r = 0;
+static int axis_dir_prev[4] = { 0, 0, 0, 0 };
+static Uint32 axis_dir_at[4] = { 0, 0, 0, 0 };
 
 static Temple temples[MAX_TEMPLES];
 static Uint32 lit_at[MAX_TEMPLES];
@@ -484,6 +488,7 @@ static void start_adventure(void) {
     score = 0; streak = 0; best = 0; right = 0;
     lives = MAX_LIVES; coins = 50; factor = 1;
     hx = 900.0f; hy = 768.0f;
+    cam_x = -1; cam_y = -1;
     zoom_idx = 2; zoom = ZOOM_LEVEL[zoom_idx];
     chest_fx_at = 0;
     build_world();
@@ -599,7 +604,7 @@ static void handle_button(int b) {
             } else if (t >= 0) start_question(t);
         } else if (b == BTN_B) state = S_TITLE;
     } else if (state == S_TITLE) {
-        if (b == BTN_UP || b == BTN_DOWN) menu_sel ^= 1;
+        if (b == BTN_UP || b == BTN_DOWN || b == BTN_LEFT || b == BTN_RIGHT) menu_sel ^= 1;
         else if (b == BTN_A) { if (menu_sel == 0) start_adventure(); else start_study(); }
     } else if (state == S_STUDY) {
         int n = study_count();
@@ -650,14 +655,30 @@ static int nearest_target(int *dist) {
     return best_i;
 }
 
+/* 镜头整块切换：平时完全静止，人物接近视口内侧边缘时才一次移动半屏，避免连续滚动导致头晕 */
+static void update_camera(void) {
+    int vw = (int)(W / zoom), vh = (int)(H / zoom);
+    int max_cx = MAP_W - vw, max_cy = MAP_H - vh;
+    if (max_cx < 0) max_cx = 0;
+    if (max_cy < 0) max_cy = 0;
+    int ex = 120, ey = 100;
+    if (cam_x < 0 || cam_x > max_cx || (int)hx < cam_x || (int)hx > cam_x + vw)
+        cam_x = (int)hx - vw / 2;
+    else if ((int)hx < cam_x + ex) cam_x -= vw / 2;
+    else if ((int)hx > cam_x + vw - ex) cam_x += vw / 2;
+    if (cam_y < 0 || cam_y > max_cy || (int)hy < cam_y || (int)hy > cam_y + vh)
+        cam_y = (int)hy - vh / 2;
+    else if ((int)hy < cam_y + ey) cam_y -= vh / 2;
+    else if ((int)hy > cam_y + vh - ey) cam_y += vh / 2;
+    if (cam_x < 0) cam_x = 0;
+    if (cam_x > max_cx) cam_x = max_cx;
+    if (cam_y < 0) cam_y = 0;
+    if (cam_y > max_cy) cam_y = max_cy;
+}
+
 static void render_map(void) {
     int vw = (int)(W / zoom), vh = (int)(H / zoom);
-    cam_x = (int)hx - vw / 2;
-    cam_y = (int)hy - vh / 2;
-    if (cam_x < 0) cam_x = 0;
-    if (cam_y < 0) cam_y = 0;
-    if (cam_x > MAP_W - vw) cam_x = MAP_W - vw;
-    if (cam_y > MAP_H - vh) cam_y = MAP_H - vh;
+    update_camera();
     SDL_Rect src = { cam_x, cam_y, vw, vh };
     SDL_Rect dst = { 0, 0, W, H };
     if (tex_map) SDL_RenderCopy(ren, tex_map, &src, &dst);
@@ -924,9 +945,9 @@ static void render(void) {
         stroke(b1, s1 ? 126 : 58, s1 ? 226 : 77, s1 ? 255 : 122);
         fill(b2, s2 ? 42 : 29, s2 ? 59 : 40, s2 ? 104 : 70);
         stroke(b2, s2 ? 126 : 58, s2 ? 226 : 77, s2 ? 255 : 122);
-        text_center("冒险学习", f_opt, white, 470, 520);
-        text_center("整体学习", f_opt, white, 800, 520);
-        text_at("上下选择 · A 进入（首次按 A 自动校准手柄按键）", f_small, dim, 330, 600);
+        text_center("冒险学习", f_opt, s1 ? cyan : white, 470, 520);
+        text_center("整体学习", f_opt, s2 ? cyan : white, 800, 520);
+        text_at("摇杆左右 / 上下选择 · A 进入（首次按 A 自动校准手柄按键）", f_small, dim, 330, 600);
         text_at(pad ? "手柄已识别" : "手柄未识别，请确认 Joy-Con / Pro 手柄已连接",
                 f_small, pad ? gold : red, 330, 640);
     } else if (state == S_RESULT) {
@@ -1063,12 +1084,46 @@ int main(int argc, char **argv) {
                 zin |= ks[SDL_SCANCODE_EQUALS];
                 zout |= ks[SDL_SCANCODE_MINUS];
             }
+            /* 左摇杆 / 键盘方向键统一转为方向按钮（首击 + 连发），所有菜单通用 */
+            float max = 0, may = 0;
+            if (pad) {
+                Sint16 lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+                Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+                if (lx > AXIS_DEAD || lx < -AXIS_DEAD) max = lx / 32767.0f;
+                if (ly > AXIS_DEAD || ly < -AXIS_DEAD) may = ly / 32767.0f;
+            } else if (joy) {
+                Sint16 lx = SDL_JoystickGetAxis(joy, 0);
+                Sint16 ly = SDL_JoystickGetAxis(joy, 1);
+                if (lx > AXIS_DEAD || lx < -AXIS_DEAD) max = lx / 32767.0f;
+                if (ly > AXIS_DEAD || ly < -AXIS_DEAD) may = ly / 32767.0f;
+            }
+            if (ks) {
+                if (ks[SDL_SCANCODE_LEFT]) max = -1.0f;
+                if (ks[SDL_SCANCODE_RIGHT]) max = 1.0f;
+                if (ks[SDL_SCANCODE_UP]) may = -1.0f;
+                if (ks[SDL_SCANCODE_DOWN]) may = 1.0f;
+            }
+            int adir[4] = { may < 0, may > 0, max < 0, max > 0 };
+            if (state != S_MAP) {
+                for (int i = 0; i < 4; i++) {
+                    int fire = 0;
+                    if (adir[i]) {
+                        if (!axis_dir_prev[i] || now - axis_dir_at[i] >= AXIS_REPEAT) {
+                            fire = 1; axis_dir_at[i] = now;
+                        }
+                    }
+                    axis_dir_prev[i] = adir[i];
+                    if (fire) cur[BTN_UP + i] = 1;
+                }
+            } else {
+                for (int i = 0; i < 4; i++) axis_dir_prev[i] = 0;
+            }
             dpad[0] = cur[BTN_UP]; dpad[1] = cur[BTN_DOWN];
             dpad[2] = cur[BTN_LEFT]; dpad[3] = cur[BTN_RIGHT];
             int ready = (SDL_GetTicks() - boot_at) >= 350;
             if (ready && state == S_MAP) {
-                if (zin && !prev_r) { if (zoom_idx < NZOOM - 1) zoom_idx++; zoom = ZOOM_LEVEL[zoom_idx]; }
-                if (zout && !prev_l) { if (zoom_idx > 0) zoom_idx--; zoom = ZOOM_LEVEL[zoom_idx]; }
+                if (zin && !prev_r) { if (zoom_idx < NZOOM - 1) { zoom_idx++; zoom = ZOOM_LEVEL[zoom_idx]; cam_x = -1; cam_y = -1; } }
+                if (zout && !prev_l) { if (zoom_idx > 0) { zoom_idx--; zoom = ZOOM_LEVEL[zoom_idx]; cam_x = -1; cam_y = -1; } }
             }
             prev_r = zin; prev_l = zout;
             for (int i = 0; i < 8; i++) {
@@ -1079,28 +1134,24 @@ int main(int argc, char **argv) {
         }
 
         if (state == S_MAP) {
-            float ax = 0, ay = 0;
-            if (pad) {
-                Sint16 lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-                Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                if (lx > 2500 || lx < -2500) ax = lx / 32767.0f;
-                if (ly > 2500 || ly < -2500) ay = ly / 32767.0f;
-            }
+            /* 四方向量化格步：只取主轴，一步一格、落地即停，无斜向漂移 */
+            float ax = max, ay = may;
             if (dpad[3]) ax = 1.0f;
             if (dpad[2]) ax = -1.0f;
             if (dpad[1]) ay = 1.0f;
             if (dpad[0]) ay = -1.0f;
-            if (ax != 0 || ay != 0) {
-                if (fabsf(ax) > fabsf(ay)) hero_dir = ax > 0 ? 3 : 2;
-                else hero_dir = ay > 0 ? 0 : 1;
-                /* 节拍式迈步，脚步落地有节奏，不再平滑滑行 */
+            int dir = -1;
+            if (fabsf(ax) >= fabsf(ay) && fabsf(ax) > 0.01f) dir = ax > 0 ? 3 : 2;
+            else if (fabsf(ay) > 0.01f) dir = ay > 0 ? 0 : 1;
+            if (dir >= 0) {
+                hero_dir = dir;
                 if (now - last_hop >= HOP_MS) {
                     last_hop = now;
-                    float len = sqrtf(ax * ax + ay * ay);
-                    if (len > 1.0f) { ax /= len; ay /= len; }
                     float step = HOP_DIST / zoom;
-                    hx += ax * step;
-                    hy += ay * step;
+                    if (dir == 0) hy -= step;
+                    else if (dir == 1) hy += step;
+                    else if (dir == 2) hx -= step;
+                    else hx += step;
                     hero_step ^= 1;
                 }
                 if (hx < 60) hx = 60;
@@ -1111,26 +1162,7 @@ int main(int argc, char **argv) {
                 hero_step = 0;
             }
         } else if (state == S_QUESTION) {
-            if (pad && !dpad[0] && !dpad[1] && !dpad[2] && !dpad[3]) {
-                Sint16 lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-                Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                int dx = (lx > 6000) ? 1 : (lx < -6000 ? -1 : 0);
-                int dy = (ly > 6000) ? 1 : (ly < -6000 ? -1 : 0);
-                if (dx || dy) move_cursor(dx, dy);
-            }
             if (time_left_ms() <= 0) on_timeout();
-        } else if (state == S_STUDY) {
-            if (pad && !dpad[0] && !dpad[1] && !dpad[2] && !dpad[3]) {
-                Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                if (ly > 6000 || ly < -6000) {
-                    if (now - last_study_move >= 180) {
-                        last_study_move = now;
-                        int n = study_count();
-                        study_idx = (study_idx + (ly > 0 ? 1 : n - 1)) % n;
-                        study_show = 0;
-                    }
-                }
-            }
         }
         render();
     }
