@@ -28,7 +28,7 @@ CFLAGS	+=	-D__SWITCH__ $(INCLUDE) `sdl2-config --cflags`
 CXXFLAGS	:=	$(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
-LIBS	:=	-lSDL2_ttf -lfreetype -lharfbuzz `sdl2-config --libs` -lm
+LIBS	:=	`sdl2-config --libs` -lSDL2_ttf -lfreetype -lharfbuzz -lpng -lbz2 -lz -lm
 
 LIBDIRS	:=	$(PORTLIBS) $(LIBNX)
 
