@@ -34,6 +34,13 @@ static EGLContext ctx;
 static GLuint prog, ui_tex, ui_vbo;
 static int a_pos, a_uv;
 static EGLint fbw = UIW, fbh = UIH;
+/* physical canvas = real EGL surface; all drawing uses logical 1920x1080 coords */
+static int CW = UIW, CH = UIH;
+static float SC = 1.0f;
+static int OX = 0, OY = 0;
+static int sx(int v) { return OX + (int)(v * SC); }
+static int sy(int v) { return OY + (int)(v * SC); }
+static int ss(int v) { int r = (int)(v * SC); return r < 1 ? 1 : r; }
 static FT_Library ft;
 static FT_Face face;
 static unsigned char *ui_buf;
@@ -89,22 +96,20 @@ static int init_gl(void) {
     EGLConfig cfg; EGLint ncfg = 0;
     if (!eglChooseConfig(dpy, cattr, &cfg, 1, &ncfg) || ncfg < 1) return 0;
     NWindow *win = nwindowGetDefault();
-    u32 op = appletGetOperationMode();
-    u32 want_w = (op == 0) ? 1280 : 1920;
-    u32 want_h = (op == 0) ? 720 : 1080;
-    Result rc = nwindowSetDimensions(win, want_w, want_h);
-    u32 real_w = want_w, real_h = want_h;
-    if (R_FAILED(rc) || !nwindowGetDimensions(win, &real_w, &real_h)) {
-        real_w = want_w; real_h = want_h;
-    }
-    nwindowSetCrop(win, 0, 0, (s32)real_w, (s32)real_h);
     surf = eglCreateWindowSurface(dpy, cfg, win, NULL);
     const EGLint ctxattr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctxattr);
     if (surf == EGL_NO_SURFACE || ctx == EGL_NO_CONTEXT || !eglMakeCurrent(dpy, surf, surf, ctx)) return 0;
-    if (!eglQuerySurface(dpy, surf, EGL_WIDTH, &fbw) || fbw <= 0) fbw = UIW;
-    if (!eglQuerySurface(dpy, surf, EGL_HEIGHT, &fbh) || fbh <= 0) fbh = UIH;
-    glViewport(0, 0, fbw, fbh);
+    if (!eglQuerySurface(dpy, surf, EGL_WIDTH, &fbw) || fbw <= 0) fbw = 1280;
+    if (!eglQuerySurface(dpy, surf, EGL_HEIGHT, &fbh) || fbh <= 0) fbh = 720;
+    CW = (int)fbw; CH = (int)fbh;
+    SC = (float)CW / (float)UIW;
+    if ((float)CH / (float)UIH < SC) SC = (float)CH / (float)UIH;
+    OX = (CW - (int)(UIW * SC)) / 2;
+    OY = (CH - (int)(UIH * SC)) / 2;
+    if (OX < 0) OX = 0;
+    if (OY < 0) OY = 0;
+    glViewport(0, 0, CW, CH);
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     prog = link_prog(VS, FS);
@@ -122,23 +127,26 @@ static int init_gl(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    ui_buf = (unsigned char*)malloc((size_t)UIW * UIH * 4);
+    ui_buf = (unsigned char*)malloc((size_t)CW * CH * 4);
     return ui_buf != NULL;
 }
 
 /* ---------- 2D raster: fully opaque, no blending ---------- */
 static void ui_clear(int r, int g, int b) {
-    for (int i = 0; i < UIW * UIH * 4; i += 4) {
+    for (int i = 0; i < CW * CH * 4; i += 4) {
         ui_buf[i] = (unsigned char)r; ui_buf[i+1] = (unsigned char)g;
         ui_buf[i+2] = (unsigned char)b; ui_buf[i+3] = 255;
     }
 }
 static void ui_rect(int x, int y, int w, int h, int r, int g, int b) {
-    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
-    int x1 = x + w > UIW ? UIW : x + w, y1 = y + h > UIH ? UIH : y + h;
+    int x0 = sx(x), y0 = sy(y), x1 = sx(x + w), y1 = sy(y + h);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > CW) x1 = CW;
+    if (y1 > CH) y1 = CH;
     if (x1 <= x0 || y1 <= y0) return;
     for (int py = y0; py < y1; py++) {
-        int o = (py * UIW + x0) * 4;
+        int o = (py * CW + x0) * 4;
         for (int px = x0; px < x1; px++, o += 4) {
             ui_buf[o] = (unsigned char)r; ui_buf[o+1] = (unsigned char)g;
             ui_buf[o+2] = (unsigned char)b; ui_buf[o+3] = 255;
@@ -176,13 +184,13 @@ static void ui_char(int ch, int x, int y, int r, int g, int b) {
     int bx = x + sl->bitmap_left, by = y + asc - sl->bitmap_top;
     for (unsigned row = 0; row < bm->rows; row++) {
         int py = by + (int)row;
-        if (py < 0 || py >= UIH) continue;
+        if (py < 0 || py >= CH) continue;
         for (unsigned col = 0; col < bm->width; col++) {
             int px = bx + (int)col;
-            if (px < 0 || px >= UIW) continue;
+            if (px < 0 || px >= CW) continue;
             unsigned char a = bm->buffer[row * bm->pitch + col];
             if (!a) continue;
-            int o = (py * UIW + px) * 4;
+            int o = (py * CW + px) * 4;
             float al = a / 255.0f, inv = 1.0f - al;
             ui_buf[o]   = (unsigned char)(r * al + ui_buf[o]   * inv);
             ui_buf[o+1] = (unsigned char)(g * al + ui_buf[o+1] * inv);
@@ -191,7 +199,7 @@ static void ui_char(int ch, int x, int y, int r, int g, int b) {
     }
 }
 static int ui_text_w(const char *s, int size) {
-    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)size);
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)ss(size));
     int w = 0;
     for (const char *p = s; *p; ) {
         int st = utf8_step(p);
@@ -201,12 +209,13 @@ static int ui_text_w(const char *s, int size) {
     }
     return w;
 }
-static void ui_text(const char *s, int x, int y, int size, int r, int g, int b) {
+/* physical-coordinate text; size is logical */
+static void ui_text_px(const char *s, int x, int y, int size, int r, int g, int b) {
     if (!s || !*s) return;
-    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)size);
-    int pen = x, line = 0;
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)ss(size));
+    int pen = x, line = 0, lh = ss((int)(size * 1.25f));
     for (const char *p = s; *p; ) {
-        if (*p == '\n') { pen = x; line += (int)(size * 1.25f); p++; continue; }
+        if (*p == '\n') { pen = x; line += lh; p++; continue; }
         int st = utf8_step(p);
         int ch = utf8_codepoint(p);
         if (FT_Load_Char(face, (FT_ULong)ch, FT_LOAD_RENDER) == 0) {
@@ -216,11 +225,16 @@ static void ui_text(const char *s, int x, int y, int size, int r, int g, int b) 
         p += st;
     }
 }
+static void ui_text(const char *s, int x, int y, int size, int r, int g, int b) {
+    ui_text_px(s, sx(x), sy(y), size, r, g, b);
+}
 static void ui_center(const char *s, int cx, int y, int size, int r, int g, int b) {
-    ui_text(s, cx - ui_text_w(s, size) / 2, y, size, r, g, b);
+    ui_text_px(s, sx(cx) - ui_text_w(s, size) / 2, sy(y), size, r, g, b);
 }
 static void ui_wrap(const char *s, int x, int y, int maxw, int size, int r, int g, int b) {
-    int line = 0, lh = (int)(size * 1.28f);
+    int line = 0, lh = ss((int)(size * 1.28f));
+    int limit = ss(maxw);
+    int px0 = sx(x), py0 = sy(y);
     char buf[1024];
     const char *p = s;
     while (*p) {
@@ -228,14 +242,14 @@ static void ui_wrap(const char *s, int x, int y, int maxw, int size, int r, int 
         while (p[take] && p[take] != '\n') {
             int st = utf8_step(p + take);
             char tmp[8]; memcpy(tmp, p + take, st); tmp[st] = 0;
-            if (take > 0 && ui_text_w(buf, size) + ui_text_w(tmp, size) > maxw) break;
+            if (take > 0 && ui_text_w(buf, size) + ui_text_w(tmp, size) > limit) break;
             memcpy(buf + take, p + take, st);
             take += st;
             buf[take] = 0;
             if (take > 900) break;
         }
         buf[take] = 0;
-        ui_text(buf, x, y + line * lh, size, r, g, b);
+        ui_text_px(buf, px0, py0 + line * lh, size, r, g, b);
         line++;
         p += take;
         if (*p == '\n') p++;
@@ -245,7 +259,7 @@ static void ui_wrap(const char *s, int x, int y, int maxw, int size, int r, int 
 static void ui_flush(void) {
     glUseProgram(prog);
     glBindTexture(GL_TEXTURE_2D, ui_tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UIW, UIH, 0, GL_RGBA, GL_UNSIGNED_BYTE, ui_buf);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, CW, CH, 0, GL_RGBA, GL_UNSIGNED_BYTE, ui_buf);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
     glEnableVertexAttribArray(a_pos);
     glEnableVertexAttribArray(a_uv);
