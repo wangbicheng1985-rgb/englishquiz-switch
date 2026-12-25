@@ -82,6 +82,7 @@ static int confirm_raw = -1, raw_prev_a = 0, raw_prev_b = 0;
 static int prev_l = 0, prev_r = 0;
 static int axis_dir_prev[4] = { 0, 0, 0, 0 };
 static Uint32 axis_dir_at[4] = { 0, 0, 0, 0 };
+static float joy_ax = 0, joy_ay = 0;
 
 static Temple temples[MAX_TEMPLES];
 static Uint32 lit_at[MAX_TEMPLES];
@@ -1085,25 +1086,25 @@ int main(int argc, char **argv) {
                 zout |= ks[SDL_SCANCODE_MINUS];
             }
             /* 左摇杆 / 键盘方向键统一转为方向按钮（首击 + 连发），所有菜单通用 */
-            float max = 0, may = 0;
+            joy_ax = 0; joy_ay = 0;
             if (pad) {
                 Sint16 lx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
                 Sint16 ly = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-                if (lx > AXIS_DEAD || lx < -AXIS_DEAD) max = lx / 32767.0f;
-                if (ly > AXIS_DEAD || ly < -AXIS_DEAD) may = ly / 32767.0f;
+                if (lx > AXIS_DEAD || lx < -AXIS_DEAD) joy_ax = lx / 32767.0f;
+                if (ly > AXIS_DEAD || ly < -AXIS_DEAD) joy_ay = ly / 32767.0f;
             } else if (joy) {
                 Sint16 lx = SDL_JoystickGetAxis(joy, 0);
                 Sint16 ly = SDL_JoystickGetAxis(joy, 1);
-                if (lx > AXIS_DEAD || lx < -AXIS_DEAD) max = lx / 32767.0f;
-                if (ly > AXIS_DEAD || ly < -AXIS_DEAD) may = ly / 32767.0f;
+                if (lx > AXIS_DEAD || lx < -AXIS_DEAD) joy_ax = lx / 32767.0f;
+                if (ly > AXIS_DEAD || ly < -AXIS_DEAD) joy_ay = ly / 32767.0f;
             }
             if (ks) {
-                if (ks[SDL_SCANCODE_LEFT]) max = -1.0f;
-                if (ks[SDL_SCANCODE_RIGHT]) max = 1.0f;
-                if (ks[SDL_SCANCODE_UP]) may = -1.0f;
-                if (ks[SDL_SCANCODE_DOWN]) may = 1.0f;
+                if (ks[SDL_SCANCODE_LEFT]) joy_ax = -1.0f;
+                if (ks[SDL_SCANCODE_RIGHT]) joy_ax = 1.0f;
+                if (ks[SDL_SCANCODE_UP]) joy_ay = -1.0f;
+                if (ks[SDL_SCANCODE_DOWN]) joy_ay = 1.0f;
             }
-            int adir[4] = { may < 0, may > 0, max < 0, max > 0 };
+            int adir[4] = { joy_ay < 0, joy_ay > 0, joy_ax < 0, joy_ax > 0 };
             if (state != S_MAP) {
                 for (int i = 0; i < 4; i++) {
                     int fire = 0;
@@ -1135,7 +1136,7 @@ int main(int argc, char **argv) {
 
         if (state == S_MAP) {
             /* 四方向量化格步：只取主轴，一步一格、落地即停，无斜向漂移 */
-            float ax = max, ay = may;
+            float ax = joy_ax, ay = joy_ay;
             if (dpad[3]) ax = 1.0f;
             if (dpad[2]) ax = -1.0f;
             if (dpad[1]) ay = 1.0f;
