@@ -1,0 +1,29 @@
+name: Build Switch NRO
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build English Quiz .nro
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          export PATH=/opt/devkitpro/tools/bin:/opt/devkitpro/devkitA64/bin:/opt/devkitpro/portlibs/switch/bin:$PATH
+          make
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: englishquiz-nro
+          path: |
+            englishquiz.nro
+            font.ttf
+          if-no-files-found: error
