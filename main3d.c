@@ -23,6 +23,7 @@
 #define TIME_LIMIT_MS 16000
 #define ROUND_TIME 0
 
+#define NMODES 4
 static const char *MODE_NAME[NMODES] = {
     "短语英译中", "短语中译英", "反义词配对", "易混短语辨析"
 };
@@ -43,7 +44,7 @@ typedef struct {
 typedef struct {
     float x, z, y;
     int kind, done, failed;
-    Uint32 lit_at;
+    u32 lit_at;
     Question q;
 } Temple;
 
@@ -72,7 +73,7 @@ static int menu_sel = 0, study_cat = 0, study_idx = 0, study_show = 0;
 static int cursor = 0, score = 0, streak = 0, best = 0, right = 0, picked = -1;
 static int lives = MAX_LIVES, coins = 50, gain = 0, timed_out = 0, hidden[4];
 static int hint_used = 0, bonus_ms = 0, chest_reward = 0, factor = 1;
-static Uint32 q_start = 0, last_move = 0, fx_at = 0;
+static u32 q_start = 0, last_move = 0, fx_at = 0;
 static int best_score[NMODES], best_temples;
 static Temple temples[MAX_TEMPLES];
 static int n_temples = 0, done_count = 0, active_temple = -1;
@@ -82,11 +83,11 @@ static int n_decor = 0;
 static float hx = 0.0f, hz = 0.0f, hy = 0.0f, hero_yaw = 0.0f;
 static float cam_d = 24.0f, cam_x = 0, cam_y = 20, cam_z = 26;
 static int hero_step = 0;
-static Uint32 last_hop = 0;
+static u32 last_hop = 0;
 static unsigned int rng = 0;
 static int btn_prev[16];
 static int dir_prev[4] = { 0, 0, 0, 0 };
-static Uint32 dir_at[4] = { 0, 0, 0, 0 };
+static u32 dir_at[4] = { 0, 0, 0, 0 };
 static int confirm_map = -1;
 
 /* ---------- Utility ---------- */
@@ -100,7 +101,7 @@ static unsigned int rnd(void) {
 }
 static int rnd_int(int n) { return (int)(rnd() % (unsigned int)n); }
 static float frnd(void) { return (float)(rnd() % 100000) / 100000.0f; }
-static Uint32 now_ms(void) { return (u64)svcGetSystemTick() * 1000ULL / 19200000ULL; }
+static u32 now_ms(void) { return (u64)svcGetSystemTick() * 1000ULL / 19200000ULL; }
 
 static float clampf(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
 static float terrain_h(float x, float z) {
@@ -725,7 +726,7 @@ static void handle_button(int b) {
 }
 
 /* ---------- 3D scene ---------- */
-static void render_scene(Uint32 t) {
+static void render_scene(u32 t) {
     float sky_r = 0.52f, sky_g = 0.74f, sky_b = 0.95f;
     glClearColor(sky_r, sky_g, sky_b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -765,7 +766,7 @@ static void render_scene(Uint32 t) {
         draw_mesh(M_STATUE_RING, tp->x, tp->y + 5.1f, tp->z, t * 0.0012f,
                   0.9f, 0.9f, 0.9f, lit ? 1.3f : 0.85f, lit ? 1.15f : 0.95f, lit ? 0.6f : 1.2f);
         if (lit) {
-            Uint32 el = t - tp->lit_at;
+            u32 el = t - tp->lit_at;
             if (el < 1600) {
                 float f = 1.0f - el / 1600.0f;
                 draw_mesh(M_COIN, tp->x, tp->y + 2.0f + (1.0f - f) * 8.0f, tp->z,
@@ -796,7 +797,7 @@ static void render_scene(Uint32 t) {
 }
 
 /* ---------- UI ---------- */
-static void draw_hud(Uint32 t) {
+static void draw_hud(u32 t) {
     ui_rect(0, 0, UIW, 82, 14, 22, 42, 225);
     ui_text("勇者大冒险", 36, 20, 42, 126, 226, 255);
     char buf[200];
@@ -845,7 +846,7 @@ static void draw_title(void) {
         ui_center(b, UIW / 2, 720, 28, 170, 188, 220);
     }
 }
-static void draw_quiz(Uint32 t) {
+static void draw_quiz(u32 t) {
     Question *q = &temples[active_temple].q;
     ui_rect(0, 0, UIW, UIH, 10, 16, 30, 175);
     ui_rect(90, 80, UIW - 180, 110, 22, 34, 62, 240);
@@ -1024,11 +1025,11 @@ int main(int argc, char **argv) {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     build_world();
-    Uint32 boot_at = now_ms();
+    u32 boot_at = now_ms();
     int dir_h[4] = { 0, 0, 0, 0 };
     int prev_l = 0, prev_r = 0;
     while (appletMainLoop()) {
-        Uint32 t = now_ms();
+        u32 t = now_ms();
         padUpdate(&pad);
         u64 down = padGetButtonsDown(&pad);
         u64 held = padGetButtons(&pad);
