@@ -393,17 +393,18 @@ static void draw_quiz(void) {
                   is_ans ? 128 : is_bad ? 133 : sel ? 255 : 122, sel || is_ans || is_bad ? 4 : 2);
         ui_wrap(q.opts[i], bx + 30, by + 34, 790, 36, 235, 242, 255);
     }
-    ui_rect(0, UIH - 150, UIW, 150, 22, 32, 58);
     if (state == S_FEEDBACK) {
+        ui_rect(0, UIH - 300, UIW, 300, 22, 32, 58);
         char tip[400];
         if (picked == q.correct)
             snprintf(tip, sizeof(tip), "答对！+%d 分   连击 %d", 10 + streak * 2, streak);
         else
             snprintf(tip, sizeof(tip), "答错了  正确答案：%s", q.ans);
-        ui_text(tip, 100, UIH - 128, 34, 255, 225, 140);
-        if (q.eg[0] && picked == q.correct) ui_wrap(q.eg, 100, UIH - 82, UIW - 200, 26, 170, 188, 220);
-        ui_text("A 下一题    B 返回标题", UIW - 520, UIH - 128, 30, 126, 226, 255);
+        ui_text(tip, 100, UIH - 285, 36, 255, 225, 140);
+        if (q.eg[0]) ui_wrap(q.eg, 100, UIH - 220, UIW - 200, 42, 235, 242, 255);
+        ui_text("A 下一题    B 返回标题", UIW - 520, UIH - 72, 30, 126, 226, 255);
     } else {
+        ui_rect(0, UIH - 150, UIW, 150, 22, 32, 58);
         ui_text("摇杆选答案 · A 确认 · B 返回标题", 100, UIH - 108, 32, 170, 188, 220);
     }
 }
