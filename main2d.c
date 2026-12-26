@@ -47,6 +47,7 @@ static unsigned char *ui_buf;
 static PadState pad;
 
 static State state = S_TITLE;
+static int ui_dirty = 1;
 static Question q;
 static int cursor = 0, picked = -1, score = 0, streak = 0, best = 0, qno = 0;
 static int mode = 0;
@@ -198,6 +199,11 @@ static void ui_char(int ch, int x, int y, int r, int g, int b) {
         }
     }
 }
+static int ui_char_w(const char *s, int size) {
+    FT_Set_Pixel_Sizes(face, 0, (FT_UInt)ss(size));
+    if (FT_Load_Char(face, (FT_ULong)utf8_codepoint(s), FT_LOAD_DEFAULT) != 0) return 0;
+    return face->glyph->advance.x / 64;
+}
 static int ui_text_w(const char *s, int size) {
     FT_Set_Pixel_Sizes(face, 0, (FT_UInt)ss(size));
     int w = 0;
@@ -238,11 +244,13 @@ static void ui_wrap(const char *s, int x, int y, int maxw, int size, int r, int 
     char buf[1024];
     const char *p = s;
     while (*p) {
-        int take = 0;
+        int take = 0, w = 0;
         while (p[take] && p[take] != '\n') {
             int st = utf8_step(p + take);
             char tmp[8]; memcpy(tmp, p + take, st); tmp[st] = 0;
-            if (take > 0 && ui_text_w(buf, size) + ui_text_w(tmp, size) > limit) break;
+            int cw = ui_char_w(tmp, size);
+            if (take > 0 && w + cw > limit) break;
+            w += cw;
             memcpy(buf + take, p + take, st);
             take += st;
             buf[take] = 0;
@@ -256,10 +264,13 @@ static void ui_wrap(const char *s, int x, int y, int maxw, int size, int r, int 
         if (line > 6) break;
     }
 }
-static void ui_flush(void) {
-    glUseProgram(prog);
+static void ui_upload(void) {
     glBindTexture(GL_TEXTURE_2D, ui_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, CW, CH, 0, GL_RGBA, GL_UNSIGNED_BYTE, ui_buf);
+}
+static void ui_draw(void) {
+    glUseProgram(prog);
+    glBindTexture(GL_TEXTURE_2D, ui_tex);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
     glEnableVertexAttribArray(a_pos);
     glEnableVertexAttribArray(a_uv);
@@ -420,6 +431,7 @@ static void handle_button(int b) {
         if (b == 0) next_question();
         else if (b == 1) state = S_TITLE;
     }
+    ui_dirty = 1;
 }
 
 int main(int argc, char **argv) {
@@ -455,7 +467,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; i++) {
             int fire = 0;
             if (take[i]) {
-                if (!dir_prev[i] || t - dir_at[i] >= 220) { fire = 1; dir_at[i] = t; }
+                if (!dir_prev[i] || t - dir_at[i] >= 150) { fire = 1; dir_at[i] = t; }
             }
             dir_prev[i] = take[i];
             if (fire) btn[4 + i] = 1;
@@ -465,8 +477,12 @@ int main(int argc, char **argv) {
             if (ready && btn[i] && !btn_prev[i]) handle_button(i);
             btn_prev[i] = btn[i];
         }
-        if (state == S_TITLE) draw_title(); else draw_quiz();
-        ui_flush();
+        if (ui_dirty) {
+            if (state == S_TITLE) draw_title(); else draw_quiz();
+            ui_upload();
+            ui_dirty = 0;
+        }
+        ui_draw();
         eglSwapBuffers(dpy, surf);
     }
     free(ui_buf);
