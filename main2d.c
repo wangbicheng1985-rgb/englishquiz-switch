@@ -22,7 +22,7 @@ static const char *MODE_NAME[NMODES] = {
 static const char *FONT_PATH = "sdmc:/switch/englishquiz/font.ttf";
 
 typedef struct {
-    char q[600], ans[256], opts[4][256], eg[256];
+    char q[600], ans[256], opts[4][256], gloss[4][256], eg[256];
     int correct;
 } Question;
 
@@ -302,6 +302,7 @@ static void make_question(int kind) {
         }
         for (int i = 0; i < 4; i++) {
             snprintf(q.opts[i], sizeof(q.opts[i]), "%s", kind == 0 ? PHRASES[ch[i]].a : PHRASES[ch[i]].q);
+            snprintf(q.gloss[i], sizeof(q.gloss[i]), "%s", kind == 0 ? PHRASES[ch[i]].q : PHRASES[ch[i]].a);
             if (ch[i] == id) q.correct = i;
         }
     } else if (kind == 2) {
@@ -320,6 +321,7 @@ static void make_question(int kind) {
         }
         for (int i = 0; i < 4; i++) {
             snprintf(q.opts[i], sizeof(q.opts[i]), "%s", ANTONYMS[ch[i]].a);
+            snprintf(q.gloss[i], sizeof(q.gloss[i]), "原词: %s", ANTONYMS[ch[i]].q);
             if (ch[i] == id) q.correct = i;
         }
     } else {
@@ -339,6 +341,7 @@ static void make_question(int kind) {
         }
         for (int i = 0; i < 4; i++) {
             snprintf(q.opts[i], sizeof(q.opts[i]), "%s", CONTRASTS[ch[i]].en);
+            snprintf(q.gloss[i], sizeof(q.gloss[i]), "释义: %s", CONTRASTS[ch[i]].zh);
             if (ch[i] == id) q.correct = i;
         }
     }
@@ -392,6 +395,8 @@ static void draw_quiz(void) {
                   is_ans ? 222 : is_bad ? 113 : sel ? 226 : 77,
                   is_ans ? 128 : is_bad ? 133 : sel ? 255 : 122, sel || is_ans || is_bad ? 4 : 2);
         ui_wrap(q.opts[i], bx + 30, by + 34, 790, 36, 235, 242, 255);
+        if (state == S_FEEDBACK && picked != q.correct && q.gloss[i][0])
+            ui_wrap(q.gloss[i], bx + 30, by + 84, 790, 26, 190, 210, 235);
     }
     if (state == S_FEEDBACK) {
         ui_rect(0, UIH - 300, UIW, 300, 22, 32, 58);
