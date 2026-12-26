@@ -463,7 +463,7 @@ int main(int argc, char **argv) {
             (held & HidNpadButton_Up) != 0, (held & HidNpadButton_Down) != 0,
             (held & HidNpadButton_Left) != 0, (held & HidNpadButton_Right) != 0
         };
-        int take[4] = { ay < 0 || dpad[0], ay > 0 || dpad[1], ax < 0 || dpad[2], ax > 0 || dpad[3] };
+        int take[4] = { ay > 0 || dpad[0], ay < 0 || dpad[1], ax < 0 || dpad[2], ax > 0 || dpad[3] };
         int btn[16] = {0};
         static const u64 bmap[8] = {
             HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y,
